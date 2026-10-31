@@ -1,32 +1,9 @@
 import AppKit
 import Combine
-import Network
 import SwiftUI
 import XCTest
 @testable import ViewTheWordCore
 
-private actor OutputPairings: AltViewPairingStoring {
-    var values: [String: AltViewPairing] = [:]
-    func read(account: String) -> AltViewPairing? { values[account] }
-    func save(_ pairing: AltViewPairing, account: String) { values[account] = pairing }
-}
-private final class OutputSender: AltViewSending, @unchecked Sendable {
-    var callback: (@Sendable (AltViewSenderStatus) -> Void)?
-    var connectionID: UUID?
-    var receiverID = UUID()
-    var submissions: [AltViewSubmission] = []
-    var connectCount = 0
-    func connect(to endpoint: NWEndpoint, key: Data, expectedReceiverID: UUID?, connectionID: UUID) {
-        self.connectionID = connectionID; receiverID = expectedReceiverID ?? receiverID; connectCount += 1
-    }
-    func welcome() { callback?(.init(connectionID: connectionID, connected: true, receiverID: receiverID)) }
-    func disconnect() { connectionID = nil }
-    func submit(_ submission: AltViewSubmission) { submissions.append(submission) }
-}
-private final class OutputDiscovery: AltViewDiscovering {
-    var starts = 0; var stops = 0
-    func start() { starts += 1 }; func stop() { stops += 1 }
-}
 @MainActor private final class OutputInventory {
     var monitors: [ProjectionMonitor]
     init(_ monitors: [ProjectionMonitor]) { self.monitors = monitors }
@@ -60,23 +37,17 @@ final class OutputProfilesTests: XCTestCase {
         destination.assignment = .native(.init(monitor: monitor?.target, profileID: profile)); XCTAssertNil(store.update(destination))
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-    func testSettingsNavigationReusesFormsWithoutChangingCommittedOutputOrConnections() async throws {
+    func testSettingsNavigationReusesFormsWithoutChangingCommittedOutput() async throws {
         _ = NSApplication.shared
-        let sender = OutputSender()
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1)] }),
-            altViewServiceFactory: { saved, discovery in
-                AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1)] }))
         defer { live.shutdown() }
         live.nativeWindowFactory = { _, _, _ in nil }
-        let audience = live.outputs.destinations[0].id, native = live.outputs.addNative(), remote = live.outputs.addAltView()
+        let audience = live.outputs.destinations[0].id, native = live.outputs.addNative()
         assign(live.outputs, audience, to: monitor(1), profile: NativeOutputProfile.audienceID)
-        XCTAssertNil(live.connectEnabledAltView(remote, to: .init(name: "Receiver", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { sender.connectionID != nil }; sender.welcome(); await settle()
         live.publishRow(projection(), from: UUID())
         let configuration = live.outputs.configuration, data = live.projector.projectorViewData, revision = live.projector.revision
-        let source = live.source, submissions = sender.submissions.count, connects = sender.connectCount
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
+        let source = live.source
+        let manager = ManageOutputsController(live: live); _ = manager.view
         let nativeForm = manager.monitorPicker.superview
         manager.selectProfile(NativeOutputProfile.audienceID)
         let form = try XCTUnwrap(manager.profileEditor), slider = form.rows[0].slider
@@ -86,22 +57,20 @@ final class OutputProfilesTests: XCTestCase {
                 XCTAssertTrue(manager.profileEditor === form && form.rows[0].slider === slider)
                 XCTAssertEqual(form.profileID, profile.id); XCTAssertEqual(form.rows[0].slider.doubleValue, profile.verse.size)
             }
-            for id in [audience, native, remote, audience] { manager.selectDestination(id) }
+            for id in [audience, native, audience] { manager.selectDestination(id) }
             XCTAssertTrue(manager.monitorPicker.superview === nativeForm)
         }
         await settle()
         let nativeOutputs = Set(live.nativeOutputs.keys)
-        manager.stopDiscovery()
+        manager.pauseUpdates()
         manager.enabledButton.performClick(nil); manager.standbyClockButton.performClick(nil)
         let close = try XCTUnwrap(descendants(manager.view).compactMap { $0 as? NSButton }.first { $0.title == "Close This Output" })
         close.performClick(nil)
         XCTAssertEqual(Set(live.nativeOutputs.keys), nativeOutputs, "Late actions from hidden native controls must not stop output")
-        manager.startDiscovery()
+        manager.resumeUpdates()
         XCTAssertEqual(manager.enabledButton.state, .on)
         XCTAssertEqual(live.outputs.configuration, configuration)
         XCTAssertEqual(live.projector.projectorViewData, data); XCTAssertEqual(live.projector.revision, revision); XCTAssertEqual(live.source, source)
-        XCTAssertEqual(sender.submissions.count, submissions); XCTAssertEqual(sender.connectCount, connects)
-        XCTAssertTrue(live.altViewServices[remote]!.status.connected)
     }
     func testReusedProfileFormCommitsOriginalDraftAndIgnoresLateOrHiddenCallbacks() throws {
         let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
@@ -131,83 +100,8 @@ final class OutputProfilesTests: XCTestCase {
         slider.sendAction(slider.action, to: slider.target)
         XCTAssertEqual(live.outputs.configuration, saved, "An unavailable binding cannot save through stale controls")
     }
-    func testAltViewEditorsPauseHiddenUpdatesRetainDraftsAndDiscardChangedDestinations() async throws {
-        let sender = OutputSender()
-        let discovery = AltViewDiscoveryService(factory: { _ in OutputDiscovery() })
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }), discovery: discovery,
-            altViewServiceFactory: { saved, discovery in
-                AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
-        defer { live.shutdown() }
-        let id = live.outputs.addAltView(), other = live.outputs.addAltView(); live.refreshPreferences()
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view; manager.selectDestination(id)
-        let editor = try XCTUnwrap(manager.remoteEditor)
-        XCTAssertNil(live.connectEnabledAltView(id, to: .init(name: "Receiver", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { sender.connectionID != nil }; sender.welcome(); await settle()
-        let receiverItem = editor.receiverPicker.item(at: 0), templateItem = editor.templatePicker.item(at: 0)
-        func status(_ message: String) { sender.callback?(.init(connectionID: sender.connectionID, connected: true, receiverID: sender.receiverID, message: message)) }
-        status("Visible update"); await settle()
-        XCTAssertTrue(editor.statusLabel.stringValue.contains("Visible update"))
-        manager.selectProfile(NativeOutputProfile.audienceID)
-        status("Hidden update"); await settle()
-        XCTAssertFalse(editor.statusLabel.stringValue.contains("Hidden update"))
-        manager.selectDestination(id)
-        XCTAssertTrue(manager.remoteEditor === editor); XCTAssertTrue(editor.statusLabel.stringValue.contains("Hidden update"))
-        XCTAssertTrue(editor.receiverPicker.item(at: 0) === receiverItem && editor.templatePicker.item(at: 0) === templateItem)
-        manager.selectDestination(other)
-        let draftEditor = try XCTUnwrap(manager.remoteEditor)
-        draftEditor.hostField.stringValue = "unsaved.local"; draftEditor.codeField.stringValue = "ABCD2345"
-        manager.selectDestination(id); manager.selectDestination(other)
-        XCTAssertTrue(manager.remoteEditor === draftEditor); XCTAssertEqual(draftEditor.hostField.stringValue, "unsaved.local")
-        XCTAssertEqual(draftEditor.codeField.stringValue, "ABCD2345")
-        manager.selectDestination(id); manager.stopDiscovery()
-        status("Closed update"); await settle()
-        XCTAssertFalse(editor.statusLabel.stringValue.contains("Closed update")); XCTAssertTrue(live.altViewServices[id]!.status.connected)
-        manager.startDiscovery(); XCTAssertTrue(editor.statusLabel.stringValue.contains("Closed update"))
-        manager.stopDiscovery()
-        var changed = live.outputs.destination(id)!
-        changed.enabled = false; changed.assignment = .native(.init(monitor: nil, profileID: NativeOutputProfile.audienceID))
-        XCTAssertNil(live.outputs.update(changed))
-        XCTAssertNil(manager.remoteEditor, "Deleted or changed-type editors must be discarded even while Settings is hidden")
-        live.refreshPreferences(); manager.startDiscovery()
-        XCTAssertNil(manager.remoteEditor)
-        XCTAssertNotNil(editor.onConnect(.init(name: "Stale", host: "stale.local", port: 54321), "ABCD2345"))
-        XCTAssertEqual(live.outputs.destination(id), changed)
-        manager.selectDestination(other); manager.stopDiscovery()
-        var saved = live.outputs.destination(other)!, assignment = saved.altView!
-        assignment.receiver = .init(name: "Updated", host: "updated.local", port: 54321); saved.assignment = .altView(assignment)
-        XCTAssertNil(live.outputs.update(saved))
-        XCTAssertEqual(draftEditor.hostField.stringValue, "unsaved.local", "Hidden editors should defer saved-assignment UI changes")
-        manager.startDiscovery()
-        XCTAssertTrue(manager.remoteEditor === draftEditor); XCTAssertEqual(draftEditor.hostField.stringValue, "updated.local")
-        manager.stopDiscovery(); live.outputs.remove(other)
-        XCTAssertNil(manager.remoteEditor)
-        XCTAssertNotNil(draftEditor.onSelectReceiver(.init(name: "Deleted", host: "deleted.local", port: 54321)))
-    }
-    func testAddingAltViewShowsConnectionControlsImmediatelyWithoutReselection() async throws {
-        _ = NSApplication.shared
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
-        defer { live.shutdown() }
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
-        let add = try XCTUnwrap(manager.addOutputButton.menu?.items.first { $0.title == "AltView Output" })
-        let originalDestinations = live.outputs.destinations
-        for _ in 0..<2 {
-            NSApp.sendAction(add.action!, to: add.target, from: add)
-            let output = try XCTUnwrap(live.outputs.destinations.last)
-            let service = try XCTUnwrap(live.altViewServices[output.id], "Adding an AltView output must prepare its service before rendering its editor")
-            let editor = try XCTUnwrap(manager.remoteEditor, "Connection controls must appear in the same Add action without switching selection")
-            XCTAssertEqual(manager.nameField.stringValue, output.name)
-            XCTAssertTrue(editor.receiverPicker.isDescendant(of: manager.view))
-            XCTAssertTrue(editor.codeField.isDescendant(of: manager.view))
-            XCTAssertTrue(editor.connectButton.isDescendant(of: manager.view))
-            XCTAssertFalse(output.enabled); XCTAssertFalse(service.isEnabled); XCTAssertFalse(service.status.connected)
-            await settle()
-            XCTAssertTrue(manager.remoteEditor === editor, "Deferred preference updates must retain the complete editor")
-        }
-        XCTAssertEqual(Array(live.outputs.destinations.prefix(originalDestinations.count)), originalDestinations)
-        XCTAssertEqual(live.altViewServices.count, 2)
-        XCTAssertNil(live.projector.projection); XCTAssertNil(live.source)
-    }
+
+
     func testRemovingLastDestinationAndReopeningManagerShowsEmptyState() throws {
         let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
         defer { live.shutdown() }
@@ -222,21 +116,13 @@ final class OutputProfilesTests: XCTestCase {
         let reopened = ManageOutputsController(live: live); _ = reopened.view
         XCTAssertTrue(hasEmptyHint(reopened), "An already-empty saved configuration also needs a usable empty state")
     }
-    func testOutputFooterMenuCommitsDraftsMarksDefaultsAndKeepsHiddenActionsInactive() throws {
+    func testOutputFooterCommitsDraftsMarksDefaultsAndKeepsHiddenActionsInactive() throws {
         _ = NSApplication.shared
-        let sender = OutputSender()
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }),
-            altViewServiceFactory: { saved, discovery in
-                AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
         defer { live.shutdown() }
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
+        let manager = ManageOutputsController(live: live); _ = manager.view
         let audience = live.outputs.destinations[0].id
-        let menu = try XCTUnwrap(manager.addOutputButton.menu)
-        XCTAssertEqual(menu.items.map(\.title), ["Native Output", "AltView Output"])
-        XCTAssertTrue(menu.items.allSatisfy { !$0.isHidden }, "Pull-down attachment must not consume the first creation command as its title")
-        XCTAssertFalse(manager.addOutputButton.usesItemFromMenu)
-        XCTAssertNotNil(manager.addOutputButton.image, "The static + icon must be independent of the menu's textual items")
+        XCTAssertNotNil(manager.addOutputButton.image)
         XCTAssertEqual(manager.addOutputButton.accessibilityLabel(), "Add output")
         XCTAssertEqual(manager.removeOutputButton.accessibilityLabel(), "Remove output")
         XCTAssertEqual(manager.table.focusRingType, .none)
@@ -245,51 +131,45 @@ final class OutputProfilesTests: XCTestCase {
         manager.controlTextDidBeginEditing(.init(name: NSControl.textDidBeginEditingNotification, object: manager.nameField))
         manager.nameField.stringValue = "Audience renamed"
         manager.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: manager.nameField))
-        for item in menu.items {
-            NSApp.sendAction(item.action!, to: item.target, from: item)
-            let added = try XCTUnwrap(live.outputs.destinations.last)
-            XCTAssertEqual(live.outputs.destination(audience)?.name, "Audience renamed", "Add must finish the original name draft before changing selection")
-            XCTAssertEqual(added.native != nil, item.title == "Native Output")
-            XCTAssertFalse(added.enabled)
-            XCTAssertEqual(manager.defaultButton.title, "Make Default"); XCTAssertTrue(manager.defaultButton.isEnabled)
-            manager.defaultButton.performClick(nil)
-            XCTAssertEqual(live.outputs.defaultDestination?.id, added.id)
-            XCTAssertFalse(live.outputs.defaultDestination!.enabled, "Choosing a disabled default must not enable it")
-            XCTAssertEqual(manager.defaultButton.title, "Default"); XCTAssertFalse(manager.defaultButton.isEnabled)
-            let saved = live.outputs.configuration
-            manager.defaultButton.performClick(nil)
-            XCTAssertEqual(live.outputs.configuration, saved, "Default is a one-way action, not an on/off toggle")
-            let row = try XCTUnwrap(live.outputs.destinations.firstIndex { $0.id == added.id })
-            let cell = try XCTUnwrap(manager.tableView(manager.table, viewFor: manager.table.tableColumns[0], row: row))
-            XCTAssertTrue(cell.accessibilityLabel()?.hasSuffix(", Default") == true)
-            let marker = descendants(cell).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Default" }
-            XCTAssertEqual(marker?.isHidden, false)
-        }
+        manager.addOutputButton.performClick(nil)
+        let added = try XCTUnwrap(live.outputs.destinations.last)
+        XCTAssertEqual(live.outputs.destination(audience)?.name, "Audience renamed", "Add must finish the original name draft before changing selection")
+        XCTAssertNotNil(added.native); XCTAssertFalse(added.enabled)
+        XCTAssertEqual(manager.defaultButton.title, "Make Default"); XCTAssertTrue(manager.defaultButton.isEnabled)
+        manager.defaultButton.performClick(nil)
+        XCTAssertEqual(live.outputs.defaultDestination?.id, added.id)
+        XCTAssertFalse(live.outputs.defaultDestination!.enabled, "Choosing a disabled default must not enable it")
+        XCTAssertEqual(manager.defaultButton.title, "Default"); XCTAssertFalse(manager.defaultButton.isEnabled)
+        let savedDefault = live.outputs.configuration
+        manager.defaultButton.performClick(nil)
+        XCTAssertEqual(live.outputs.configuration, savedDefault, "Default is a one-way action, not an on/off toggle")
+        let row = try XCTUnwrap(live.outputs.destinations.firstIndex { $0.id == added.id })
+        let cell = try XCTUnwrap(manager.tableView(manager.table, viewFor: manager.table.tableColumns[0], row: row))
+        XCTAssertTrue(cell.accessibilityLabel()?.hasSuffix(", Default") == true)
+        let marker = descendants(cell).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Default" }
+        XCTAssertEqual(marker?.isHidden, false)
         let selected = live.outputs.defaultDestination!.id
         let saved = live.outputs.configuration
         manager.selectProfile(NativeOutputProfile.audienceID)
         XCTAssertTrue(manager.addOutputButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(manager.defaultButton.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(manager.addProfileButton.isHiddenOrHasHiddenAncestor)
-        for item in menu.items { NSApp.sendAction(item.action!, to: item.target, from: item) }
+        NSApp.sendAction(manager.addOutputButton.action!, to: manager.addOutputButton.target, from: manager.addOutputButton)
         NSApp.sendAction(manager.removeOutputButton.action!, to: manager.removeOutputButton.target, from: manager.removeOutputButton)
         NSApp.sendAction(manager.defaultButton.action!, to: manager.defaultButton.target, from: manager.defaultButton)
         XCTAssertEqual(live.outputs.configuration, saved)
         manager.selectDestination(selected)
         XCTAssertFalse(manager.addOutputButton.isHiddenOrHasHiddenAncestor)
-        XCTAssertNotNil(manager.addOutputButton.image, "The add icon must survive menu selection and section reattachment")
-        XCTAssertTrue(menu.items.allSatisfy { !$0.isHidden })
+        XCTAssertNotNil(manager.addOutputButton.image, "The add icon must survive section reattachment")
         XCTAssertFalse(manager.removeOutputButton.isHiddenOrHasHiddenAncestor)
         manager.removeOutputButton.performClick(nil)
         XCTAssertNil(live.outputs.defaultDestination, "Removing the default must leave None, without choosing the next row")
-        XCTAssertNil(live.altViewServices[selected])
-        manager.stopDiscovery()
+        manager.pauseUpdates()
         let stopped = live.outputs.configuration
-        for item in menu.items { NSApp.sendAction(item.action!, to: item.target, from: item) }
+        NSApp.sendAction(manager.addOutputButton.action!, to: manager.addOutputButton.target, from: manager.addOutputButton)
         NSApp.sendAction(manager.defaultButton.action!, to: manager.defaultButton.target, from: manager.defaultButton)
         NSApp.sendAction(manager.removeOutputButton.action!, to: manager.removeOutputButton.target, from: manager.removeOutputButton)
         XCTAssertEqual(live.outputs.configuration, stopped)
-        XCTAssertEqual(sender.connectCount, 0); XCTAssertTrue(sender.submissions.isEmpty)
         XCTAssertTrue(live.nativeOutputs.isEmpty); XCTAssertNil(live.source); XCTAssertNil(live.projector.projectionOwner)
     }
     func testNameDraftRemainsBoundToItsDestinationWhenSelectionChanges() {
@@ -326,30 +206,7 @@ final class OutputProfilesTests: XCTestCase {
         editor.controlTextDidEndEditing(.init(name: NSControl.textDidEndEditingNotification, object: editor.nameField))
         XCTAssertEqual(store.profile(original.id)?.name, "Renamed profile"); XCTAssertTrue(editor.validationLabel.stringValue.isEmpty)
     }
-    func testInvalidAltViewOutputNameShowsValidationAndDoesNotFollowSelection() {
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
-        defer { live.shutdown() }
-        let remote = live.outputs.addAltView(); live.refreshPreferences()
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
-        manager.selectDestination(remote)
-        let original = live.outputs.destination(remote)!
-        manager.controlTextDidBeginEditing(.init(name: NSControl.textDidBeginEditingNotification, object: manager.nameField))
-        manager.nameField.stringValue = "   "
-        manager.controlTextDidEndEditing(.init(name: NSControl.textDidEndEditingNotification, object: manager.nameField))
-        XCTAssertEqual(live.outputs.destination(remote), original)
-        XCTAssertEqual(manager.nameField.stringValue, original.name)
-        let visibleLabels = descendants(manager.view).compactMap { $0 as? NSTextField }
-        XCTAssertTrue(visibleLabels.contains { $0.stringValue == "Use a name up to 80 characters and a valid assignment." },
-                      "AltView destinations need the same visible name validation as native destinations")
-        let section = manager.section
-        section.selectedSegment = 1
-        NSApp.sendAction(section.action!, to: section.target, from: section)
-        section.selectedSegment = 0
-        NSApp.sendAction(section.action!, to: section.target, from: section)
-        XCTAssertFalse(descendants(manager.view).compactMap { $0 as? NSTextField }.contains {
-            $0.stringValue == "Use a name up to 80 characters and a valid assignment."
-        }, "A previous destination's error must not follow a section change")
-    }
+
     func testAudienceAndLowerThirdCanOptIntoStandbyClockWithoutProjection() {
         for profile in [NativeOutputProfile.audience, .lowerThird] {
             let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1)] }))
@@ -366,27 +223,118 @@ final class OutputProfilesTests: XCTestCase {
             XCTAssertNil(live.nativeOutputs[id]); XCTAssertEqual(live.outputs.profile(profile.id)?.standby, .hidden)
         }
     }
-    func testVersionedMigrationPreservesAppearanceMonitorAndAltViewWithoutCompetingBindings() throws {
+    func testVersionedMigrationPreservesAppearanceAndMonitorWithoutCompetingBindings() throws {
         let defaults = defaults(), screen = monitor(1)
         defaults.set(137.0, forKey: AppDefaultsKey.fontSizeVerse); defaults.set(47.0, forKey: AppDefaultsKey.fontSizeVerseRef)
         defaults.set(61.0, forKey: AppDefaultsKey.projectorPadding); defaults.set("right", forKey: AppDefaultsKey.projectorTextAlignment)
         defaults.set("rightToLeft", forKey: AppDefaultsKey.projectorReadingDirection); defaults.set(true, forKey: AppDefaultsKey.projectorDualLayoutVertical)
         defaults.set(false, forKey: AppDefaultsKey.projectorShowTranslationInfo); defaults.set(true, forKey: AppDefaultsKey.transparentBackground)
         defaults.set(screen.id, forKey: AppDefaultsKey.projectorScreenDisplayID)
-        var receiver = AltViewDestination(name: "This Mac", host: "127.0.0.1", port: 54321); receiver.localReceiverID = UUID()
-        defaults.set(try JSONEncoder().encode(receiver), forKey: AppDefaultsKey.altViewDestination); defaults.set("future.layout", forKey: AppDefaultsKey.altViewTemplate)
         let displays = ProjectionDisplayManager(defaults: defaults, displays: { [screen] }), store = OutputConfigurationStore(defaults: defaults, displays: displays)
         let audience = store.profile(NativeOutputProfile.audienceID)!
         XCTAssertEqual([audience.verse.size, audience.reference.size, audience.padding], [137, 47, 61])
         XCTAssertEqual(audience.alignment, .right); XCTAssertEqual(audience.readingDirection, .rightToLeft)
         XCTAssertEqual(audience.translationLayout, .vertical); XCTAssertTrue(audience.transparent); XCTAssertFalse(audience.showTranslationNames)
-        XCTAssertEqual(store.destinations.filter { $0.native != nil }.count, 1); XCTAssertTrue(store.destinations[0].enabled)
+        XCTAssertEqual(store.destinations.count, 1); XCTAssertTrue(store.destinations[0].enabled)
         XCTAssertEqual(store.destinations[0].native?.monitor, screen.target)
-        XCTAssertEqual(store.destinations[1].altView?.receiver, receiver); XCTAssertEqual(store.destinations[1].altView?.receiverID, receiver.localReceiverID)
-        XCTAssertEqual(store.destinations[1].altView?.template?.rawValue, "future.layout")
         defaults.set(50, forKey: AppDefaultsKey.fontSizeVerse); defaults.set("left", forKey: AppDefaultsKey.projectorTextAlignment)
         let restored = OutputConfigurationStore(defaults: defaults, displays: displays)
         XCTAssertEqual(restored.profile(audience.id), audience, "Legacy keys never override a migrated profile")
+    }
+    private func outputDocument(profiles: [NativeOutputProfile] = [.audience],
+                                destinations: [[String: Any]],
+                                defaultDestinationID: UUID?) throws -> Data {
+        var payload: [String: Any] = [
+            "version": 1,
+            "profiles": try profiles.map { try JSONSerialization.jsonObject(with: try JSONEncoder().encode($0)) },
+            "destinations": destinations
+        ]
+        if let defaultDestinationID { payload["defaultDestinationID"] = defaultDestinationID.uuidString }
+        else { payload["defaultDestinationID"] = NSNull() }
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+    private func nativeDestination(_ id: UUID, name: String = "Audience", profileID: UUID = NativeOutputProfile.audienceID,
+                                   enabled: Bool = true) -> [String: Any] {
+        ["id": id.uuidString, "name": name, "enabled": enabled, "assignment": ["native": ["profileID": profileID.uuidString]]]
+    }
+    private func remoteDestination(_ id: UUID, name: String = "AltView") -> [String: Any] {
+        ["id": id.uuidString, "name": name, "enabled": true, "assignment": ["altView": ["template": "scripture"]]]
+    }
+    func testSavedConfigurationDropsFormerRemoteDestinations() throws {
+        let defaults = defaults()
+        let nativeID = UUID(), remoteID = UUID()
+        defaults.set(try outputDocument(destinations: [nativeDestination(nativeID), remoteDestination(remoteID)],
+                                        defaultDestinationID: remoteID), forKey: AppDefaultsKey.outputConfiguration)
+        let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        XCTAssertEqual(store.destinations.map(\.id), [nativeID])
+        XCTAssertNil(store.configuration.defaultDestinationID, "A default that pointed at a dropped remote destination becomes None")
+        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Native outputs and profiles were kept.")
+        let persisted = try XCTUnwrap(defaults.data(forKey: AppDefaultsKey.outputConfiguration))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: persisted) as? [String: Any])
+        let destinations = try XCTUnwrap(object["destinations"] as? [[String: Any]])
+        XCTAssertEqual(destinations.count, 1)
+        XCTAssertNil((destinations[0]["assignment"] as? [String: Any])?["altView"])
+        XCTAssertEqual(object["defaultDestinationID"] as? String, nil)
+        store.dismissRemovedRemoteOutputsNotice()
+        XCTAssertNil(store.removedRemoteOutputsNotice)
+    }
+    func testSavedConfigurationPreservesNativeDefaultWhenDroppingRemotes() throws {
+        let defaults = defaults()
+        let nativeID = UUID(), remoteID = UUID()
+        defaults.set(try outputDocument(destinations: [nativeDestination(nativeID), remoteDestination(remoteID)],
+                                        defaultDestinationID: nativeID), forKey: AppDefaultsKey.outputConfiguration)
+        let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        XCTAssertEqual(store.destinations.map(\.id), [nativeID])
+        XCTAssertEqual(store.configuration.defaultDestinationID, nativeID)
+        XCTAssertNotNil(store.removedRemoteOutputsNotice)
+        let persisted = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(defaults.data(forKey: AppDefaultsKey.outputConfiguration))) as? [String: Any])
+        XCTAssertEqual(persisted["defaultDestinationID"] as? String, nativeID.uuidString)
+        XCTAssertEqual((persisted["destinations"] as? [[String: Any]])?.count, 1)
+    }
+    func testRemoteOnlyConfigurationBecomesEmptyWithOperatorNotice() throws {
+        let defaults = defaults()
+        let remoteID = UUID()
+        defaults.set(try outputDocument(destinations: [remoteDestination(remoteID)], defaultDestinationID: remoteID),
+                     forKey: AppDefaultsKey.outputConfiguration)
+        let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        XCTAssertTrue(store.destinations.isEmpty)
+        XCTAssertNil(store.configuration.defaultDestinationID)
+        XCTAssertTrue(store.canEdit)
+        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Add a native monitor output to continue.")
+        _ = NSApplication.shared
+        let live = LiveProjectionController(defaults: defaults,
+                                            projectionDisplays: ProjectionDisplayManager(displays: { [] }),
+                                            outputs: store)
+        defer { live.shutdown() }
+        let manager = ManageOutputsController(live: live); _ = manager.view
+        XCTAssertTrue(descendants(manager.view).compactMap { $0 as? NSTextField }
+            .contains { $0.stringValue.contains("Former AltView outputs were removed") })
+        let added = store.addNative()
+        XCTAssertEqual(store.destinations.map(\.id), [added])
+        XCTAssertNil(store.removedRemoteOutputsNotice)
+        let persisted = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(defaults.data(forKey: AppDefaultsKey.outputConfiguration))) as? [String: Any])
+        XCTAssertFalse(((persisted["destinations"] as? [[String: Any]]) ?? []).contains {
+            ($0["assignment"] as? [String: Any])?["altView"] != nil
+        })
+    }
+    func testCorruptNativeAssignmentRemainsRecoverableInsteadOfSilentDrop() throws {
+        let defaults = defaults()
+        let nativeID = UUID()
+        let payload: [String: Any] = [
+            "version": 1,
+            "profiles": [try JSONSerialization.jsonObject(with: try JSONEncoder().encode(NativeOutputProfile.audience))],
+            "destinations": [[
+                "id": nativeID.uuidString, "name": "Audience", "enabled": true,
+                "assignment": ["native": ["profileID": "not-a-uuid"]]
+            ]],
+            "defaultDestinationID": nativeID.uuidString
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        defaults.set(data, forKey: AppDefaultsKey.outputConfiguration)
+        let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        XCTAssertFalse(store.canEdit)
+        XCTAssertNil(store.removedRemoteOutputsNotice)
+        XCTAssertEqual(defaults.data(forKey: AppDefaultsKey.outputConfiguration), data)
     }
     func testAudienceMigrationUsesTheFormerProjectorDarkPaletteWithLightOperatorAppearance() throws {
         let preferences = defaults(), displays = ProjectionDisplayManager(displays: { [] })
@@ -484,7 +432,7 @@ final class OutputProfilesTests: XCTestCase {
         NSApp.sendAction(manager.profilePicker.action!, to: manager.profilePicker.target, from: manager.profilePicker)
         XCTAssertEqual(live.outputs.destination(id)?.native?.profileID, firstCopy)
     }
-    func testMonitorAndReceiverConflictsDisabledAndMissingAssignments() {
+    func testMonitorConflictsDisabledAndMissingAssignments() {
         let inventory = OutputInventory([monitor(1), monitor(2)])
         let manager = ProjectionDisplayManager(displays: { inventory.monitors }), store = OutputConfigurationStore(defaults: defaults(), displays: manager)
         let first = store.destinations[0].id, second = store.addNative()
@@ -497,14 +445,6 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertNotNil(store.conflict(for: store.destination(first)!)); XCTAssertNotNil(store.conflict(for: store.destination(second)!))
         var renamed = store.destination(second)!; renamed.name = "Retained assignment"
         XCTAssertNil(store.update(renamed), "A returning conflict must not block ordinary name/profile editing")
-        let remote1 = store.addAltView(), remote2 = store.addAltView(), receiver = AltViewDestination(name: "Receiver", host: "receiver.local", port: 54321), identity = UUID()
-        var a = store.destination(remote1)!; a.enabled = true; a.assignment = .altView(.init(receiver: receiver, receiverID: identity)); XCTAssertNil(store.update(a))
-        var b = store.destination(remote2)!; b.enabled = true; b.assignment = .altView(.init(receiver: .init(name: "Alias", host: "192.0.2.1", port: 54321), receiverID: identity))
-        XCTAssertNotNil(store.update(b)); b.enabled = false; XCTAssertNil(store.update(b)); XCTAssertEqual(store.destination(remote2)?.altView?.receiverID, identity)
-        store.receiverIsAvailable = { _ in false }; b.enabled = true
-        XCTAssertNil(store.update(b), "Missing receivers reserve no ownership")
-        store.receiverIsAvailable = { _ in true }
-        XCTAssertNotNil(store.conflict(for: store.destination(remote1)!)); XCTAssertNotNil(store.conflict(for: store.destination(remote2)!))
     }
     func testIndependentWindowsFullFramePartialLossBlankStopAndSleep() async throws {
         _ = NSApplication.shared
@@ -585,21 +525,16 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertEqual(live.outputs.destination(confidence)?.native?.monitor, monitor(2).target)
         XCTAssertNil(live.projector.projectionOwner); XCTAssertEqual(begins, 3)
     }
-    func testManageOutputsClockCheckboxStartsBeforeVerseAndNeverChangesCommittedOrRemoteContent() async throws {
+    func testManageOutputsClockCheckboxStartsBeforeVerseAndNeverChangesCommittedContent() async throws {
         _ = NSApplication.shared
-        let savedDefaults = defaults(), sender = OutputSender()
-        let live = LiveProjectionController(defaults: savedDefaults, projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1), self.monitor(2)] }),
-            altViewServiceFactory: { saved, discovery in
-                AltViewProjectionService(destination: saved.receiver, template: saved.template, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
+        let savedDefaults = defaults()
+        let live = LiveProjectionController(defaults: savedDefaults, projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1), self.monitor(2)] }))
         defer { live.shutdown() }
         live.nativeWindowFactory = { _, _, _ in nil }
-        let audience = live.outputs.destinations[0].id, confidence = live.outputs.addNative(), remote = live.outputs.addAltView()
+        let audience = live.outputs.destinations[0].id, confidence = live.outputs.addNative()
         assign(live.outputs, audience, to: monitor(1), profile: NativeOutputProfile.audienceID)
         assign(live.outputs, confidence, to: nil, profile: NativeOutputProfile.confidenceID, enabled: false)
-        XCTAssertNil(live.connectEnabledAltView(remote, to: .init(name: "Receiver", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { sender.connectionID != nil }; sender.welcome(); await settle()
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
+        let manager = ManageOutputsController(live: live); _ = manager.view
         manager.selectDestination(confidence)
         XCTAssertEqual(manager.standbyClockButton.state, .on)
         manager.enabledButton.performClick(nil)
@@ -612,7 +547,7 @@ final class OutputProfilesTests: XCTestCase {
         manager.standbyClockButton.performClick(nil)
         XCTAssertNil(live.nativeOutputs[confidence]); XCTAssertEqual(live.outputs.profile(NativeOutputProfile.confidenceID)?.standby, .hidden)
         manager.standbyClockButton.performClick(nil)
-        XCTAssertNotNil(live.nativeOutputs[confidence]); XCTAssertTrue(sender.submissions.isEmpty)
+        XCTAssertNotNil(live.nativeOutputs[confidence])
         manager.selectProfile(NativeOutputProfile.confidenceID)
         try XCTUnwrap(manager.profileEditor).standbyClockButton.performClick(nil)
         XCTAssertNil(live.nativeOutputs[confidence], "The profile editor uses the same clock setting")
@@ -621,16 +556,16 @@ final class OutputProfilesTests: XCTestCase {
         let reopened = OutputConfigurationStore(defaults: savedDefaults, displays: live.projectionDisplays)
         XCTAssertEqual(reopened.profile(NativeOutputProfile.confidenceID)?.standby, .clock)
         live.publishRow(projection(), from: UUID())
-        let source = live.source, revision = live.projector.revision, data = live.projector.projectorViewData, count = sender.submissions.count
+        let source = live.source, revision = live.projector.revision, data = live.projector.projectorViewData
         manager.reload(); manager.standbyClockButton.performClick(nil)
         XCTAssertNotNil(live.nativeOutputs[confidence], "Turning off the clock must retain live scripture")
         XCTAssertNotNil(live.nativeOutputs[audience]); XCTAssertEqual(live.projector.projectorViewData, data)
-        XCTAssertEqual(live.projector.revision, revision); XCTAssertEqual(live.source, source); XCTAssertEqual(sender.submissions.count, count)
+        XCTAssertEqual(live.projector.revision, revision); XCTAssertEqual(live.source, source)
         live.toggleBlank(); manager.reload()
-        let blankRevision = live.projector.revision, blankCount = sender.submissions.count
+        let blankRevision = live.projector.revision
         manager.standbyClockButton.performClick(nil)
         XCTAssertTrue(live.projector.isBlanked); XCTAssertEqual(live.projector.projectorViewData, data)
-        XCTAssertEqual(live.projector.revision, blankRevision); XCTAssertEqual(sender.submissions.count, blankCount)
+        XCTAssertEqual(live.projector.revision, blankRevision)
         live.closeProjector(); await settle()
         XCTAssertNotNil(live.nativeOutputs[confidence]); XCTAssertNil(live.source)
         manager.reload(); manager.standbyClockButton.performClick(nil)
@@ -772,28 +707,7 @@ final class OutputProfilesTests: XCTestCase {
             XCTAssertNotNil(live.nativeOutputs[id], "A fresh explicit projection authorizes the restored assignment")
         }
     }
-    func testRemoteFailureCannotCancelPendingNativeProjection() async throws {
-        let client = OutputSender(), displays = ProjectionDisplayManager(displays: { [self.monitor(1)] })
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: displays, altViewServiceFactory: { saved, discovery in
-            AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { client.callback = $0; return client }
-        })
-        defer { live.shutdown() }; live.nativeWindowFactory = { _, _, _ in nil }
-        let nativeID = live.outputs.destinations[0].id
-        assign(live.outputs, nativeID, to: monitor(1), profile: NativeOutputProfile.audienceID, enabled: false)
-        let remoteID = live.outputs.addAltView(); live.refreshPreferences()
-        XCTAssertNil(live.connectEnabledAltView(remoteID, to: .init(name: "Remote", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { client.connectionID != nil }; client.welcome()
-        live.publishRow(projection(), from: UUID())
-        assign(live.outputs, nativeID, to: monitor(1), profile: NativeOutputProfile.audienceID)
-        let next = projection("Native wins"), model = VerseTargetModel(), tab = UUID()
-        let token = live.beginIntent(from: tab, sources: next.sources, using: model)
-        client.callback?(.init(connectionID: client.connectionID, failureReason: "Remote failure"))
-        live.refreshPreferences(); await settle()
-        XCTAssertTrue(live.isProjecting); XCTAssertNil(live.projector.projectionOwner)
-        live.publish(next, intent: token)
-        XCTAssertEqual(live.projector.projectorViewData.primaryText, "Native wins")
-        XCTAssertNotNil(live.nativeOutputs[nativeID]); XCTAssertEqual(live.source?.tabID, tab)
-    }
+
     func testNativeWindowHostingUsesFullScreenFrameAndOperatorWindowLevel() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first), model = ProjectorViewModel()
@@ -804,88 +718,9 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertEqual(window.level, .screenSaver); XCTAssertFalse(window.canBecomeMain)
         XCTAssertTrue(window.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary]))
     }
-    func testRemoteOnlyManageOutputsConnectRestoreBlankStopAndFailuresAreIndependent() async throws {
-        _ = NSApplication.shared
-        let defaults = defaults(), store = OutputPairings(), first = OutputSender(), second = OutputSender(), browser = OutputDiscovery()
-        let discovery = AltViewDiscoveryService(factory: { _ in browser })
-        var clients = [first, second]
-        let live = LiveProjectionController(defaults: defaults, projectionDisplays: ProjectionDisplayManager(displays: { [] }), discovery: discovery, altViewServiceFactory: { saved, discovery in
-            let sender = clients.removeFirst()
-            return AltViewProjectionService(destination: saved.receiver, template: saved.template, store: store, discovery: discovery) { sender.callback = $0; return sender }
-        })
-        defer { live.shutdown() }
-        let id1 = live.outputs.addAltView(), id2 = live.outputs.addAltView(); live.refreshPreferences()
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view
-        manager.selectDestination(id1)
-        let receiver1 = AltViewDestination(name: "One", host: "receiver1.local", port: 54321), receiver2 = AltViewDestination(name: "Two", host: "receiver2.local", port: 54321)
-        XCTAssertNil(live.connectEnabledAltView(id1, to: receiver1, code: "ABCD2345")); XCTAssertNil(live.connectEnabledAltView(id2, to: receiver2, code: "ABCD2345"))
-        try await eventually { first.connectionID != nil && second.connectionID != nil }
-        first.welcome(); second.welcome(); await settle()
-        XCTAssertTrue(first.submissions.isEmpty && second.submissions.isEmpty, "Connect Only cannot publish")
-        XCTAssertFalse(live.windowOpened); live.publishRow(projection(), from: UUID())
-        XCTAssertTrue(live.windowOpened); XCTAssertTrue(live.nativeOutputs.isEmpty)
-        XCTAssertEqual(first.submissions.last?.content?.confidence?.secondary?.body, "Committed secondary")
-        XCTAssertEqual(first.submissions.last?.content, second.submissions.last?.content)
-        let firstIntent = first.submissions.last?.intent
-        live.toggleBlank(); XCTAssertEqual(first.submissions.last?.content?.visible, false); XCTAssertEqual(first.submissions.last?.intent, firstIntent)
-        first.callback?(.init(connectionID: first.connectionID, failureReason: "Authentication failed")); await settle()
-        XCTAssertTrue(live.windowOpened, "Another destination retains output")
-        let token = live.beginIntent(from: UUID(), sources: projection().sources, using: VerseTargetModel())
-        live.publish(projection("Refreshed"), intent: token, preserveBlanking: true)
-        XCTAssertEqual(second.submissions.last?.content?.body, "Refreshed"); XCTAssertEqual(second.submissions.last?.content?.visible, false)
-        live.closeProjector(); await settle(); XCTAssertNil(second.submissions.last?.content); XCTAssertNil(live.projector.projectionOwner)
-        manager.selectDestination(id2); manager.remoteEditor?.disconnectButton.performClick(nil)
-        XCTAssertFalse(live.altViewServices[id2]!.isEnabled)
-        live.restoreOutputConnections(); live.restoreOutputConnections()
-        try await eventually { second.connectCount == 2 }
-        XCTAssertNil(second.submissions.last?.content, "Restoration cannot republish")
-    }
-    func testSharedDiscoveryAndAuthenticatedAliasConflictsNeverTakeOwnership() async throws {
-        let browser = OutputDiscovery(), discovery = AltViewDiscoveryService(factory: { _ in browser }), defaults = defaults()
-        let first = OutputSender(), second = OutputSender(); second.receiverID = first.receiverID
-        var clients = [first, second]
-        let live = LiveProjectionController(defaults: defaults, projectionDisplays: ProjectionDisplayManager(displays: { [] }), discovery: discovery, altViewServiceFactory: { saved, discovery in
-            let sender = clients.removeFirst(); return AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-        })
-        defer { live.shutdown() }
-        let one = live.outputs.addAltView(), two = live.outputs.addAltView(); live.refreshPreferences()
-        live.altViewServices[one]?.startDiscovery(); live.altViewServices[two]?.startDiscovery()
-        XCTAssertEqual(browser.starts, 1)
-        live.altViewServices[one]?.stopDiscovery(); XCTAssertEqual(browser.stops, 0)
-        live.altViewServices[two]?.stopDiscovery(); XCTAssertEqual(browser.stops, 1)
-        XCTAssertNil(live.connectEnabledAltView(one, to: .init(name: "One", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { first.connectionID != nil }; first.welcome(); await settle()
-        XCTAssertNil(live.connectEnabledAltView(two, to: .init(name: "Alias", host: "192.0.2.1", port: 54321), code: "ABCD2345"))
-        try await eventually { second.connectionID != nil }
-        live.publishRow(projection(), from: UUID()); XCTAssertTrue(second.submissions.isEmpty, "Unknown authenticated identity must be checked before any take")
-        second.welcome(); await settle()
-        XCTAssertFalse(live.altViewServices[two]!.isEnabled); XCTAssertTrue(second.submissions.isEmpty)
-        XCTAssertTrue(live.altViewServices[two]!.pairingNote?.contains("already uses") == true)
-    }
-    func testDisabledDestinationRefreshIsSilentAndEditingLayoutRetainsNewReceiverAssignment() async throws {
-        let client = OutputSender()
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }), altViewServiceFactory: { saved, discovery in
-            AltViewProjectionService(destination: saved.receiver, template: saved.template, store: OutputPairings(), discovery: discovery) { client.callback = $0; return client }
-        })
-        defer { live.shutdown() }
-        let id = live.outputs.addAltView(); live.refreshPreferences(); await settle()
-        let service = live.altViewServices[id]!
-        var notifications = 0
-        let observation = service.objectWillChange.sink { notifications += 1 }
-        for _ in 0..<4 { live.refreshPreferences(); await settle() }
-        XCTAssertEqual(notifications, 0, "Disabled destinations must not continuously emit disconnect/status refreshes")
-        XCTAssertNil(live.connectEnabledAltView(id, to: .init(name: "Previous", host: "previous.local", port: 54321), code: "ABCD2345"))
-        try await eventually { client.connectionID != nil }; client.welcome(); await settle(); service.disconnect()
-        let preferred = AltViewDestination(name: "New choice", host: "preferred.local", port: 54321)
-        var destination = live.outputs.destination(id)!, assignment = live.outputs.destination(id)!.altView!
-        assignment.receiver = preferred; assignment.receiverID = nil; destination.assignment = .altView(assignment)
-        XCTAssertNil(live.outputs.update(destination))
-        service.selectTemplate(nil)
-        XCTAssertEqual(live.outputs.destination(id)?.altView?.receiver, preferred, "Layout editing cannot restore a previous connected receiver")
-        let manager = ManageOutputsController(live: live); manager.discoveryEnabled = false; _ = manager.view; manager.selectDestination(id)
-        XCTAssertEqual(manager.remoteEditor?.hostField.stringValue, "preferred.local", "Reopening the editor uses the saved assignment")
-        withExtendedLifetime(observation) {}
-    }
+
+
+
     func testQuickControlsStaySeparateFromSharedProjectionCommandsAndSettings() {
         let live = LiveProjectionController(defaults: defaults(), projectionDisplays: selectedTestProjectionDisplays())
         defer { live.shutdown() }
@@ -1009,44 +844,36 @@ final class OutputProfilesTests: XCTestCase {
 
     func testDisabledDefaultDoesNotRestrictProjectBlankStopOrPublishDuringQuickEdits() async throws {
         _ = NSApplication.shared
-        let sender = OutputSender()
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1), self.monitor(2)] }),
-            altViewServiceFactory: { saved, discovery in
-                AltViewProjectionService(destination: saved.receiver, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [self.monitor(1), self.monitor(2)] }))
         defer { live.shutdown() }
         live.nativeWindowFactory = { _, _, _ in nil }
-        let audience = live.outputs.destinations[0].id, other = live.outputs.addNative(), disabled = live.outputs.addNative(), remote = live.outputs.addAltView()
+        let audience = live.outputs.destinations[0].id, other = live.outputs.addNative(), disabled = live.outputs.addNative()
         assign(live.outputs, audience, to: monitor(1), profile: NativeOutputProfile.audienceID)
         assign(live.outputs, other, to: monitor(2), profile: NativeOutputProfile.audienceID)
         live.outputs.setDefaultDestination(disabled)
-        XCTAssertNil(live.connectEnabledAltView(remote, to: .init(name: "Receiver", host: "receiver.local", port: 54321), code: "ABCD2345"))
-        try await eventually { sender.connectionID != nil }; sender.welcome(); await settle()
         let workspace = MainWorkspaceController(liveProjection: live); _ = workspace.view
         defer { workspace.shutdown() }
         live.publishRow(projection(), from: workspace.tabID)
         XCTAssertEqual(Set(live.nativeOutputs.keys), Set([audience, other]))
-        XCTAssertNotNil(sender.submissions.last?.content)
         workspace.rebuildOptionMenus()
         let blank = try XCTUnwrap(workspace.projectionOptions.menu?.items.first { $0.title == "Blank" })
         let outputMenu = workspace.outputOptions.menu
         XCTAssertTrue(blank.isEnabled); NSApp.sendAction(blank.action!, to: blank.target, from: blank)
         workspace.rebuildOptionMenus()
-        XCTAssertTrue(workspace.outputOptions.menu === outputMenu, "Blanking and routine feedback must not replace quick controls")
-        XCTAssertTrue(live.projector.isBlanked); XCTAssertEqual(sender.submissions.last?.content?.visible, false)
-        let revision = live.projector.revision, source = live.source, submissions = sender.submissions.count
+        XCTAssertTrue(workspace.outputOptions.menu === outputMenu, "Blanking must not replace quick controls")
+        XCTAssertTrue(live.projector.isBlanked)
+        let revision = live.projector.revision, source = live.source
         live.outputs.setDefaultDestination(audience); workspace.rebuildOptionMenus()
         let align = try XCTUnwrap(workspace.outputOptions.menu?.items.first { $0.title == "Text alignment" }?.submenu?.items.first { $0.title == "Left" })
         NSApp.sendAction(align.action!, to: align.target, from: align)
         XCTAssertEqual(live.nativeOutputs[audience]?.appearance.profile.alignment, .left)
         XCTAssertEqual(live.nativeOutputs[other]?.appearance.profile.alignment, .center)
         XCTAssertTrue(live.projector.isBlanked); XCTAssertEqual(live.projector.revision, revision); XCTAssertEqual(live.source, source)
-        XCTAssertEqual(sender.submissions.count, submissions, "Appearance/default selection cannot publish or take remote output")
         live.outputs.setDefaultDestination(disabled); workspace.rebuildOptionMenus()
         let stop = try XCTUnwrap(workspace.projectionOptions.menu?.items.first { $0.title == "Stop" })
         XCTAssertTrue(stop.isEnabled); NSApp.sendAction(stop.action!, to: stop.target, from: stop)
         await settle()
-        XCTAssertTrue(live.nativeOutputs.isEmpty); XCTAssertNil(sender.submissions.last?.content); XCTAssertNil(live.projector.projectionOwner)
+        XCTAssertTrue(live.nativeOutputs.isEmpty); XCTAssertNil(live.projector.projectionOwner)
     }
 
     func testQuickMonitorSelectionKeepsConflictAndActiveWindowGuards() throws {
@@ -1076,56 +903,6 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertTrue(live.nativeOutputs.isEmpty, "Changing a non-clock monitor assignment cannot open output")
     }
 
-    func testAltViewDefaultQuickLayoutEditsOnlyItsSavedChoiceUntilExplicitProjection() async throws {
-        _ = NSApplication.shared
-        let first = OutputSender(), second = OutputSender()
-        var clients = [first, second]
-        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }),
-            altViewServiceFactory: { saved, discovery in
-                let sender = clients.removeFirst()
-                return AltViewProjectionService(destination: saved.receiver, template: saved.template, store: OutputPairings(), discovery: discovery) { sender.callback = $0; return sender }
-            })
-        defer { live.shutdown() }
-        let one = live.outputs.addAltView(), two = live.outputs.addAltView()
-        for (id, host) in [(one, "one.local"), (two, "two.local")] {
-            XCTAssertNil(live.connectEnabledAltView(id, to: .init(name: host, host: host, port: 54321), code: "ABCD2345"))
-        }
-        try await eventually { first.connectionID != nil && second.connectionID != nil }
-        for sender in [first, second] {
-            sender.callback?(.init(connectionID: sender.connectionID, connected: true, receiverID: sender.receiverID,
-                templateCapabilities: .init(templates: [.init(id: .scripture, name: "Scripture"), .init(id: .lyrics, name: "Lyrics")], policy: .sender)))
-        }
-        await settle()
-        live.outputs.setDefaultDestination(one)
-        let workspace = MainWorkspaceController(liveProjection: live); _ = workspace.view
-        defer { workspace.shutdown() }
-        let layouts = try XCTUnwrap(workspace.outputOptions.menu?.items.first { $0.title == "Layout" })
-        XCTAssertTrue(layouts.isEnabled)
-        let lyrics = try XCTUnwrap(layouts.submenu?.items.first { $0.title == "Lyrics" })
-        NSApp.sendAction(lyrics.action!, to: lyrics.target, from: lyrics)
-        XCTAssertEqual(live.outputs.destination(one)?.altView?.template, .lyrics)
-        XCTAssertEqual(live.outputs.destination(two)?.altView?.template, .scripture)
-        XCTAssertTrue(first.submissions.isEmpty && second.submissions.isEmpty)
-        live.publishRow(projection(), from: UUID())
-        XCTAssertEqual(first.submissions.last?.content?.template, .lyrics)
-        XCTAssertEqual(second.submissions.last?.content?.template, .scripture)
-        var disabled = live.outputs.destination(one)!; disabled.enabled = false
-        XCTAssertNil(live.outputs.update(disabled)); live.refreshPreferences(); workspace.rebuildOptionMenus()
-        XCTAssertEqual(workspace.outputOptions.menu?.items.first { $0.title == "Layout" }?.isEnabled, false)
-        XCTAssertTrue(workspace.outputOptions.menu!.items.contains { $0.title == "Default output is disabled." })
-        NSApp.sendAction(lyrics.action!, to: lyrics.target, from: lyrics)
-        XCTAssertEqual(live.outputs.destination(one)?.altView?.template, .lyrics)
-    }
+
 }
 
-@MainActor
-extension LiveProjectionController {
-    /// Fixture preparation: enable is an explicit action, separate from pairing.
-    func connectEnabledAltView(_ id: UUID, to receiver: AltViewDestination, code: String) -> String? {
-        guard var destination = outputs.destination(id) else { return "Missing fixture destination" }
-        destination.enabled = true
-        if let issue = outputs.update(destination) { return issue }
-        refreshPreferences()
-        return connectAltView(id, to: receiver, code: code)
-    }
-}

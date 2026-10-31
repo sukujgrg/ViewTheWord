@@ -17,7 +17,7 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let validationLabel = NSTextField(wrappingLabelWithString: "")
     private let detailHost = NSView()
-    let addOutputButton: NSPopUpButton
+    let addOutputButton: NSButton
     let removeOutputButton = NSButton(image: NSImage(named: NSImage.removeTemplateName)!, target: nil, action: nil)
     private let outputActions = NSStackView()
     let addProfileButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
@@ -37,28 +37,22 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     private let identifyButton = NSButton(title: "Identify", target: nil, action: nil)
     private let monitorNameButton = NSButton(title: "Name Monitor…", target: nil, action: nil)
     private var selectedID: UUID?
-    private enum DetailKey: Equatable { case native(UUID), remote(UUID, ObjectIdentifier?), profile(UUID), empty, recovery(String) }
+    private enum DetailKey: Equatable { case native(UUID), profile(UUID), empty, recovery(String) }
     private var detailKey: DetailKey?
     private var selectedDetailKey: DetailKey {
         if let notice = live.outputs.recoveryNotice { return .recovery(notice) }
         guard let selectedID else { return .empty }
         if profilesMode { return .profile(selectedID) }
-        return live.outputs.destination(selectedID)?.native != nil ? .native(selectedID)
-            : .remote(selectedID, live.altViewServices[selectedID].map(ObjectIdentifier.init))
+        return .native(selectedID)
     }
     private struct NameEdit { let destinationID: UUID; var text: String }
     private var nameEdit: NameEdit?
     private var child: NSViewController?
     private var reusableProfileEditor: OutputProfileEditor?
-    private struct RemoteEditor {
-        let service: AltViewProjectionService
-        let editor: AltViewDestinationEditor
-    }
-    private var remoteEditors: [UUID: RemoteEditor] = [:]
     private var destinationForm: NSView?
+    private let removedRemoteNoticeLabel = NSTextField(wrappingLabelWithString: "")
     private let destinationHeading = nativeLabel(weight: .semibold)
     private let nativeBody = NSStackView()
-    private let remoteHost = NSView()
     private var nativeBodyBuilt = false
     private struct ListRow: Equatable { let id: UUID; let title: String; let subtitle: String; var isDefault = false }
     private var listRows: [ListRow] = []
@@ -76,8 +70,6 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     private var nativeInput: NativeInput?
     private var subscriptions = Set<AnyCancellable>()
     private var reloadTask: Task<Void, Never>?
-    var discoveryEnabled = true
-    var remoteEditor: AltViewDestinationEditor? { child as? AltViewDestinationEditor }
     var profileEditor: OutputProfileEditor? { child as? OutputProfileEditor }
     private var profilesMode: Bool { section.selectedSegment == 1 }
     private var editedDestination: OutputDestination? {
@@ -88,20 +80,12 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
 
     init(live: LiveProjectionController) {
         self.live = live
-        let addMenu = NSMenu(title: "Add output"); addMenu.autoenablesItems = false
-        addMenu.addItem(withTitle: "Native Output", action: #selector(addNativeOutput(_:)), keyEquivalent: "")
-        addMenu.addItem(withTitle: "AltView Output", action: #selector(addAltViewOutput(_:)), keyEquivalent: "")
-        addOutputButton = NSPopUpButton(image: NSImage(named: NSImage.addTemplateName)!, pullDownMenu: addMenu)
+        addOutputButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
-        for item in addMenu.items { item.target = self }
+        addOutputButton.target = self; addOutputButton.action = #selector(addNativeOutput(_:))
         for publisher in [live.outputs.objectWillChange, live.objectWillChange, displays.objectWillChange] {
             publisher.sink { [weak self] _ in self?.scheduleReload() }.store(in: &subscriptions)
         }
-        // Deletions invalidate cached UUID-bound callbacks even with Settings
-        // hidden. Status-only notifications never enter this path.
-        live.outputs.$configuration.sink { [weak self] configuration in
-            self?.discardRemoteEditors(except: configuration)
-        }.store(in: &subscriptions)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { reloadTask?.cancel() }
@@ -115,8 +99,7 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         table.setAccessibilityLabel("Outputs and profiles")
         let list = NSScrollView(); list.hasVerticalScroller = true; list.documentView = table
         list.borderType = .bezelBorder; list.focusRingType = .none
-        addOutputButton.autoenablesItems = false
-        addOutputButton.setAccessibilityLabel("Add output"); addOutputButton.toolTip = "Add a native monitor output or an AltView output."
+        addOutputButton.setAccessibilityLabel("Add output"); addOutputButton.toolTip = "Add a native monitor output."
         removeOutputButton.target = self; removeOutputButton.action = #selector(removeOutput(_:))
         removeOutputButton.setAccessibilityLabel("Remove output"); removeOutputButton.toolTip = "Remove the selected output."
         defaultButton.target = self; defaultButton.action = #selector(makeDefault(_:))
@@ -164,26 +147,23 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         profilePicker.target = self; profilePicker.action = #selector(profileChanged(_:)); profilePicker.setAccessibilityLabel("Appearance profile")
         statusLabel.font = .systemFont(ofSize: 12); statusLabel.textColor = .secondaryLabelColor
         validationLabel.font = .systemFont(ofSize: 12); validationLabel.textColor = .systemOrange
+        removedRemoteNoticeLabel.font = .systemFont(ofSize: 12); removedRemoteNoticeLabel.textColor = .secondaryLabelColor
         reload()
     }
     override func viewDidAppear() {
         super.viewDidAppear()
-        if view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor { displays.refresh(); startDiscovery() }
+        if view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor { displays.refresh(); resumeUpdates() }
     }
-    override func viewWillDisappear() { super.viewWillDisappear(); stopDiscovery() }
-    func startDiscovery() {
+    override func viewWillDisappear() { super.viewWillDisappear(); pauseUpdates() }
+    func resumeUpdates() {
         updatesEnabled = true
         if let profileEditor { profileEditor.represent(profileEditor.profileID) }
         reload()
-        remoteEditor?.setUIUpdatesEnabled(true)
-        remoteEditor?.startDiscovery()
     }
-    func stopDiscovery() {
+    func pauseUpdates() {
         endNameEditing()
         updatesEnabled = false; reloadTask?.cancel(); reloadTask = nil; nativeInput = nil
         profileEditor?.deactivate()
-        remoteEditor?.setUIUpdatesEnabled(false)
-        remoteEditor?.stopDiscovery()
     }
     private func scheduleReload() {
         guard updatesEnabled, isViewLoaded, reloadTask == nil else { return }
@@ -194,10 +174,9 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     }
     func reload() {
         guard isViewLoaded, updatesEnabled else { return }
-        pruneRemoteEditors()
         if selectedID == nil || !identifiers.contains(selectedID!) { endNameEditing(); formIssue = nil; selectedID = identifiers.first }
         let rows = profilesMode ? live.outputs.profiles.map { ListRow(id: $0.id, title: $0.name, subtitle: "Reusable appearance") }
-            : live.outputs.destinations.map { ListRow(id: $0.id, title: $0.name, subtitle: ($0.native != nil ? "Native" : "AltView") + ($0.enabled ? " · Enabled" : " · Disabled"), isDefault: $0.id == live.outputs.configuration.defaultDestinationID) }
+            : live.outputs.destinations.map { ListRow(id: $0.id, title: $0.name, subtitle: "Native" + ($0.enabled ? " · Enabled" : " · Disabled"), isDefault: $0.id == live.outputs.configuration.defaultDestinationID) }
         isReloadingTable = true
         if rows != listRows || listSection != section.selectedSegment {
             listRows = rows; listSection = section.selectedSegment; table.reloadData()
@@ -212,7 +191,6 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         if profileActions.isHidden != !profilesMode { profileActions.isHidden = !profilesMode }
         addProfileButton.isEnabled = profilesMode && selectedID != nil && live.outputs.canEdit
         addOutputButton.isEnabled = !profilesMode && live.outputs.canEdit
-        for item in addOutputButton.itemArray { item.isEnabled = addOutputButton.isEnabled }
         removeOutputButton.isEnabled = editedDestination != nil && live.outputs.canEdit
         let isDefault = editedDestination?.id == live.outputs.configuration.defaultDestinationID && editedDestination != nil
         let defaultTitle = isDefault ? "Default" : "Make Default"
@@ -224,7 +202,6 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         if detailKey != selectedDetailKey { buildDetail() }
         renderDestination()
         profileEditor?.refresh()
-        if !profilesMode, let id = selectedID { remoteEditor?.updateAssignment(live.outputs.destination(id)?.altView) }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { listRows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -246,29 +223,14 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     func selectProfile(_ id: UUID) { section.selectedSegment = 1; select(id) }
     private func select(_ id: UUID) { endNameEditing(); formIssue = nil; selectedID = id; reload() }
     private func endNameEditing() {
-        let remoteFields = remoteEditor.map { [$0.hostField, $0.portField, $0.codeField] } ?? []
-        if nameField.currentEditor() != nil || profileEditor?.nameField.currentEditor() != nil || remoteFields.contains(where: { $0.currentEditor() != nil }) {
+        if nameField.currentEditor() != nil || profileEditor?.nameField.currentEditor() != nil {
             view.window?.makeFirstResponder(nil)
         }
         profileEditor?.finishNameEditing()
         if nameEdit != nil { controlTextDidEndEditing(.init(name: NSControl.textDidEndEditingNotification, object: nameField)) }
     }
-    private func pruneRemoteEditors() {
-        for (id, cached) in remoteEditors where live.outputs.destination(id)?.altView == nil || live.altViewServices[id] !== cached.service {
-            cached.editor.invalidate(); remoteEditors.removeValue(forKey: id)
-        }
-    }
-    private func discardRemoteEditors(except configuration: OutputConfiguration) {
-        for (id, cached) in remoteEditors where !configuration.destinations.contains(where: { $0.id == id && $0.altView != nil }) {
-            cached.editor.invalidate()
-            if child === cached.editor { child?.removeFromParent(); child = nil; detailKey = nil }
-            if cached.editor.isViewLoaded, remoteHost.subviews.first === cached.editor.view { cached.editor.view.removeFromSuperview() }
-            remoteEditors.removeValue(forKey: id)
-        }
-    }
     private func showDetail(_ content: NSView, controller: NSViewController? = nil) {
         if child !== controller {
-            remoteEditor?.setUIUpdatesEnabled(false); remoteEditor?.stopDiscovery()
             profileEditor?.deactivate()
             child?.removeFromParent(); child = controller
             if let controller { addChild(controller) }
@@ -298,7 +260,8 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
             // The detail fills Settings. Pinning a label itself to all four
             // edges also makes its intrinsic height the pane's maximum height.
             let empty = NSView()
-            let label = nativeLabel("Add an output to get started.")
+            let message = live.outputs.removedRemoteOutputsNotice ?? "Add an output to get started."
+            let label = nativeLabel(message)
             label.translatesAutoresizingMaskIntoConstraints = false
             empty.addSubview(label)
             NSLayoutConstraint.activate([
@@ -318,45 +281,14 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
             editor.represent(id)
             showDetail(editor.view, controller: editor); return
         }
-        guard let output = live.outputs.destination(id) else { return }
+        guard live.outputs.destination(id) != nil else { return }
         if destinationForm == nil { destinationForm = makeDestinationForm() }
-        let heading = output.native == nil ? "AltView output" : "Native output"
-        if destinationHeading.stringValue != heading { destinationHeading.stringValue = heading }
-        if nativeBody.isHidden != (output.native == nil) { nativeBody.isHidden = output.native == nil }
-        if remoteHost.isHidden != (output.native != nil) { remoteHost.isHidden = output.native != nil }
-        if output.native != nil {
-            if !nativeBodyBuilt { buildNativeBody(); nativeBodyBuilt = true }
-            showDetail(destinationForm!)
-        } else if let service = live.altViewServices[id] {
-            let editor: AltViewDestinationEditor
-            if let cached = remoteEditors[id], cached.service === service { editor = cached.editor }
-            else {
-                editor = AltViewDestinationEditor(service: service, assignment: output.altView); editor.discoveryEnabled = discoveryEnabled
-                editor.onConnect = { [weak live, weak service] receiver, code in
-                    guard let live, let service, live.altViewServices[id] === service else { return "Output no longer exists." }
-                    return live.connectAltView(id, to: receiver, code: code)
-                }
-                editor.onSelectReceiver = { [weak live, weak service] receiver in
-                    guard let live, let service, live.altViewServices[id] === service,
-                          var saved = live.outputs.destination(id), var assignment = saved.altView else { return "Output no longer exists." }
-                    assignment.receiver = receiver; assignment.receiverID = receiver?.receiverIdentity
-                    saved.assignment = .altView(assignment); return live.outputs.update(saved)
-                }
-                editor.view.heightAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
-                remoteEditors[id] = RemoteEditor(service: service, editor: editor)
-            }
-            showDetail(destinationForm!, controller: editor)
-            editor.updateAssignment(output.altView)
-            if remoteHost.subviews.first !== editor.view {
-                for subview in remoteHost.subviews { subview.removeFromSuperview() }
-                pin(editor.view, to: remoteHost)
-            }
-            editor.setUIUpdatesEnabled(updatesEnabled)
-            if view.window?.isVisible == true { editor.startDiscovery() }
-        } else { showDetail(destinationForm!) }
+        if destinationHeading.stringValue != "Native output" { destinationHeading.stringValue = "Native output" }
+        if !nativeBodyBuilt { buildNativeBody(); nativeBodyBuilt = true }
+        showDetail(destinationForm!)
     }
     private func makeDestinationForm() -> NSView {
-        let stack = WorkspaceColumnStack(content: [destinationHeading, outputRow("Name", nameField), validationLabel, enabledButton, nativeBody, remoteHost])
+        let stack = WorkspaceColumnStack(content: [removedRemoteNoticeLabel, destinationHeading, outputRow("Name", nameField), validationLabel, enabledButton, nativeBody])
         stack.spacing = 12
         nativeBody.orientation = .vertical; nativeBody.alignment = .leading; nativeBody.spacing = 12
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
@@ -407,6 +339,9 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     }
     private func renderDestination() {
         guard !profilesMode, let id = selectedID, let output = live.outputs.destination(id) else { return }
+        let remoteNotice = live.outputs.removedRemoteOutputsNotice
+        if removedRemoteNoticeLabel.stringValue != (remoteNotice ?? "") { removedRemoteNoticeLabel.stringValue = remoteNotice ?? "" }
+        if removedRemoteNoticeLabel.isHidden != (remoteNotice == nil) { removedRemoteNoticeLabel.isHidden = remoteNotice == nil }
         if nameField.currentEditor() == nil, nameField.stringValue != output.name { nameField.stringValue = output.name }
         if validationLabel.stringValue != (formIssue ?? "") { validationLabel.stringValue = formIssue ?? "" }
         if validationLabel.isHidden != (formIssue == nil) { validationLabel.isHidden = formIssue == nil }
@@ -493,15 +428,6 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     @objc private func addNativeOutput(_ sender: Any?) {
         guard updatesEnabled, !profilesMode, live.outputs.canEdit else { return }
         endNameEditing(); selectDestination(live.outputs.addNative())
-    }
-    @objc private func addAltViewOutput(_ sender: Any?) {
-        guard updatesEnabled, !profilesMode, live.outputs.canEdit else { return }
-        endNameEditing()
-        let id = live.outputs.addAltView()
-        // The editor needs its service during this selection's first render.
-        // Deferred preference refresh would leave an incomplete cached detail.
-        live.refreshPreferences()
-        selectDestination(id)
     }
     @objc private func addProfile(_ sender: Any?) {
         guard updatesEnabled, profilesMode, let selectedID else { return }

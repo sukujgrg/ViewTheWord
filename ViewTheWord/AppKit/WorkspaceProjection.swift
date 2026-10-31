@@ -27,21 +27,17 @@ final class LiveProjectionController: ObservableObject {
     }
     let projectionDisplays: ProjectionDisplayManager
     let outputs: OutputConfigurationStore
-    let discovery: AltViewDiscoveryService
     private let sleepPrevention: ProjectionSleepPrevention
     private var displayObservation: UUID?
     private var observedDisplays: [ProjectionMonitor] = []
     @Published private(set) var nativeOutputs: [UUID: NativeOutput] = [:]
-    @Published private(set) var altViewServices: [UUID: AltViewProjectionService] = [:]
-    private var remoteSubscriptions: [UUID: AnyCancellable] = [:]
-    private let serviceFactory: @MainActor (AltViewOutputAssignment, AltViewDiscoveryService) -> AltViewProjectionService
     let projector: ProjectorViewModel
     let library: BibleLibrary
     let defaults: UserDefaults
     private let refreshReader: VerseTargetModel
     // Fixtures may suppress or record windows without physical display output.
     var nativeWindowFactory: ((OutputDestination, NativeOutputRenderModel, ProjectorViewModel) -> NSWindow?)?
-    @Published private(set) var windowOpened = false // committed output, including remote-only output
+    @Published private(set) var windowOpened = false
     var hasNativeWindows: Bool { !nativeOutputs.isEmpty }
     @Published private(set) var isProjecting = false
     @Published private var notice: Notice?
@@ -65,18 +61,13 @@ final class LiveProjectionController: ObservableObject {
     init(projector: ProjectorViewModel? = nil, library: BibleLibrary? = nil,
          defaults: UserDefaults = .standard, refreshReader: VerseTargetModel? = nil,
          projectionDisplays: ProjectionDisplayManager? = nil, sleepPrevention: ProjectionSleepPrevention? = nil,
-         outputs: OutputConfigurationStore? = nil, discovery: AltViewDiscoveryService? = nil,
-         altViewServiceFactory: @escaping @MainActor (AltViewOutputAssignment, AltViewDiscoveryService) -> AltViewProjectionService = {
-             AltViewProjectionService(destination: $0.receiver, template: $0.template, discovery: $1)
-         }) {
+         outputs: OutputConfigurationStore? = nil) {
         self.projector = projector ?? ProjectorViewModel()
         self.library = library ?? .shared; self.defaults = defaults
         self.refreshReader = refreshReader ?? VerseTargetModel()
         let displays = projectionDisplays ?? ProjectionDisplayManager(defaults: defaults)
         self.projectionDisplays = displays
         self.outputs = outputs ?? OutputConfigurationStore(defaults: defaults, displays: displays)
-        self.discovery = discovery ?? AltViewDiscoveryService()
-        self.serviceFactory = altViewServiceFactory
         self.sleepPrevention = sleepPrevention ?? ProjectionSleepPrevention()
         observedDisplays = displays.displays
         displayObservation = displays.observe { [weak self] in self?.projectionDisplaysChanged() }
@@ -105,64 +96,22 @@ final class LiveProjectionController: ObservableObject {
                   let output = self.nativeOutputs.values.first(where: { $0.window === window }) else { return }
             self.closeNativeOutput(output.id)
         }.store(in: &subscriptions)
-        self.outputs.receiverIsAvailable = { [weak self] destination in
-            guard let self, let assignment = destination.altView, let receiver = assignment.receiver else { return false }
-            if self.altViewServices[destination.id]?.status.connected == true { return true }
-            let identity = assignment.receiverID ?? receiver.receiverIdentity
-            return self.discovery.receivers.contains { $0.account == receiver.account || (identity != nil && $0.receiverIdentity == identity) }
-        }
         syncDestinations()
     }
     isolated deinit {
         preferenceTask?.cancel(); repositionTask?.cancel(); sleepPrevention.stop()
         if let displayObservation { projectionDisplays.removeObserver(displayObservation) }
         for output in nativeOutputs.values { output.window?.close(); projectionDisplays.unlock(owner: output.id) }
-        for service in altViewServices.values { service.disconnect() }
-        discovery.shutdown()
     }
 
-    /// App launch calls this once. Native clocks need no committed scripture;
-    /// remote restoration still connects without publishing or taking output.
+    /// App launch calls this once. Native clocks need no committed scripture.
     func restoreOutputConnections() {
         guard !didRestoreOutputs else { return }; didRestoreOutputs = true
-        for destination in outputs.destinations {
-            if destination.native != nil { if destination.enabled { showStandby(destination.id) }; continue }
-            guard let receiver = destination.altView?.receiver, outputs.conflict(for: destination) == nil else { continue }
-            altViewServices[destination.id]?.connect(to: receiver, code: "")
+        for destination in outputs.destinations where destination.native != nil && destination.enabled {
+            showStandby(destination.id)
         }
     }
     private func syncDestinations() {
-        let configured = Set(outputs.destinations.filter { $0.altView != nil }.map(\.id))
-        for id in Array(altViewServices.keys) where !configured.contains(id) {
-            altViewServices.removeValue(forKey: id)?.disconnect(); remoteSubscriptions.removeValue(forKey: id)
-        }
-        for destination in outputs.destinations {
-            if let assignment = destination.altView {
-                if altViewServices[destination.id] == nil {
-                    let service = serviceFactory(assignment, discovery)
-                    service.validateReceiver = { [weak self] receiver, identity in
-                        guard let self, var destination = self.outputs.destination(destination.id), var assignment = destination.altView else { return "Output no longer exists." }
-                        assignment.receiver = receiver; assignment.receiverID = identity
-                        destination.assignment = .altView(assignment)
-                        return self.outputs.conflict(for: destination)
-                    }
-                    service.onConfigurationChanged = { [weak self] change in
-                        guard let self, var saved = self.outputs.destination(destination.id), var value = saved.altView else { return }
-                        switch change {
-                        case .template(let template): value.template = template
-                        case .paired(let receiver, let identity): value.receiver = receiver; value.receiverID = identity
-                        }
-                        saved.assignment = .altView(value)
-                        _ = self.outputs.update(saved)
-                    }
-                    altViewServices[destination.id] = service
-                    remoteSubscriptions[destination.id] = service.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send(); self?.schedulePreferences() }
-                }
-                if !destination.enabled, let service = altViewServices[destination.id], service.hasPublication { service.stop() }
-                if outputs.conflict(for: destination) != nil,
-                   let service = altViewServices[destination.id], service.isEnabled { service.stop() }
-            }
-        }
         for output in Array(nativeOutputs.values) {
             guard let destination = outputs.destination(output.id), destination.enabled,
                   let assignment = destination.native, assignment.monitor?.identity == output.monitor.identity,
@@ -178,15 +127,6 @@ final class LiveProjectionController: ObservableObject {
             if output.appearance.profile != profile { output.appearance.profile = profile }
             if let window = output.window { window.title = destination.name; applyAppearance(window, profile: profile) }
         }
-    }
-    @discardableResult func connectAltView(_ id: UUID, to receiver: AltViewDestination, code: String) -> String? {
-        guard var destination = outputs.destination(id), var assignment = destination.altView else { return "Choose an AltView output." }
-        if assignment.receiver?.account != receiver.account { assignment.receiverID = receiver.receiverIdentity }
-        assignment.receiver = receiver; destination.assignment = .altView(assignment)
-        if let issue = outputs.update(destination) { return issue }
-        syncDestinations()
-        altViewServices[id]?.connect(to: receiver, code: code)
-        return nil
     }
     var outputSummary: String {
         let names = outputs.destinations.filter(\.enabled).map(\.name)
@@ -278,28 +218,25 @@ final class LiveProjectionController: ObservableObject {
         var problems: [String] = []
         for destination in outputs.destinations where destination.enabled {
             if let issue = outputs.conflict(for: destination) { problems.append("\(destination.name): \(issue)"); continue }
-            if let assignment = destination.native {
-                // Automatic refresh can update an existing output, never reopen it.
-                if nativeOutputs[destination.id] == nil {
-                    if preserveBlanking { continue }
-                    guard nativeOpeningIntents[destination.id]?.token == token,
-                          nativeOpeningIntents[destination.id]?.monitorIdentity == assignment.monitor?.identity else {
-                        problems.append("\(destination.name): Project again to reopen this output."); continue
-                    }
+            guard let assignment = destination.native else { continue }
+            // Automatic refresh can update an existing output, never reopen it.
+            if nativeOutputs[destination.id] == nil {
+                if preserveBlanking { continue }
+                guard nativeOpeningIntents[destination.id]?.token == token,
+                      nativeOpeningIntents[destination.id]?.monitorIdentity == assignment.monitor?.identity else {
+                    problems.append("\(destination.name): Project again to reopen this output."); continue
                 }
-                guard let target = assignment.monitor else { problems.append("\(destination.name): Choose a monitor in Manage Outputs."); continue }
-                guard let monitor = projectionDisplays.resolve(target), let profile = outputs.profile(assignment.profileID) else {
-                    problems.append("\(destination.name): \(projectionDisplays.problem(for: target) ?? "Monitor unavailable.")"); continue
-                }
-                if openNativeOutput(destination, monitor: monitor, profile: profile) { available = true }
-                else { problems.append("\(destination.name): Monitor is not ready.") }
-            } else if let service = altViewServices[destination.id], service.isEnabled, service.status.failureReason == nil {
-                available = true
             }
+            guard let target = assignment.monitor else { problems.append("\(destination.name): Choose a monitor in Manage Outputs."); continue }
+            guard let monitor = projectionDisplays.resolve(target), let profile = outputs.profile(assignment.profileID) else {
+                problems.append("\(destination.name): \(projectionDisplays.problem(for: target) ?? "Monitor unavailable.")"); continue
+            }
+            if openNativeOutput(destination, monitor: monitor, profile: profile) { available = true }
+            else { problems.append("\(destination.name): Monitor is not ready.") }
         }
         guard available else {
             finishIntent(token)
-            notice = .projectionFailure(problems.isEmpty ? "Enable and connect an output in Manage Outputs." : problems.joined(separator: "\n"))
+            notice = .projectionFailure(problems.isEmpty ? "Enable an output in Manage Outputs." : problems.joined(separator: "\n"))
             return
         }
         finishIntent(token)
@@ -310,9 +247,6 @@ final class LiveProjectionController: ObservableObject {
             if let window = output.window, !preserveBlanking { bringProjectorToFront(window) }
         }
         updateSleepPrevention()
-        for destination in outputs.destinations where destination.enabled && outputs.conflict(for: destination) == nil {
-            altViewServices[destination.id]?.publish(projection, blanked: projector.isBlanked, explicit: !preserveBlanking)
-        }
         if !problems.isEmpty { notice = .projectionFailure(problems.joined(separator: "\n")) }
     }
 
@@ -356,8 +290,7 @@ final class LiveProjectionController: ObservableObject {
     }
     func refreshPreferences() {
         syncDestinations()
-        if windowOpened, nativeOutputs.isEmpty, !altViewServices.values.contains(where: \.hasPublication) {
-            // A remote failure clears obsolete live data, never another output's preparation.
+        if windowOpened, nativeOutputs.isEmpty {
             deferClearCommittedProjection()
         }
         refreshSourceIfNeeded()
@@ -384,8 +317,7 @@ final class LiveProjectionController: ObservableObject {
                 notice = .projectionFailure(conflict); closeNativeOutput(output.id)
             }
         }
-        if pendingSource != nil, nativeOutputs.isEmpty,
-           !altViewServices.values.contains(where: \.hasPublication), !hasEligiblePendingDestination { cancelPreparation() }
+        if pendingSource != nil, nativeOutputs.isEmpty, !hasEligiblePendingDestination { cancelPreparation() }
         scheduleProjectorReposition()
     }
     private func reposition(_ output: NativeOutput) {
@@ -431,7 +363,7 @@ final class LiveProjectionController: ObservableObject {
         }
         return true
     }
-    /// An explicit local standby action. It never changes scripture, ownership or AltView.
+    /// An explicit local standby action. It never changes scripture or ownership.
     func showStandby(_ id: UUID) {
         guard projector.projection == nil || projector.isBlanked,
               let destination = outputs.destination(id), destination.enabled,
@@ -442,8 +374,8 @@ final class LiveProjectionController: ObservableObject {
         if let window = nativeOutputs[id]?.window { bringProjectorToFront(window) }
         updateSleepPrevention()
     }
-    /// Called only by an explicit profile clock action, never by discovery,
-    /// passive preference refresh or a monitor reconnect.
+    /// Called only by an explicit profile clock action, never by passive preference
+    /// refresh or a monitor reconnect.
     func showStandbyOutputs(using profileID: UUID) {
         for destination in outputs.destinations where destination.native?.profileID == profileID {
             showStandby(destination.id)
@@ -466,13 +398,10 @@ final class LiveProjectionController: ObservableObject {
     private var hasEligiblePendingDestination: Bool {
         guard pendingSource != nil else { return false }
         return outputs.destinations.contains { destination in
-            guard destination.enabled, outputs.conflict(for: destination) == nil else { return false }
-            if let assignment = destination.native, let target = assignment.monitor {
-                return nativeOpeningIntents[destination.id]?.token == intent &&
-                    nativeOpeningIntents[destination.id]?.monitorIdentity == target.identity && projectionDisplays.resolve(target) != nil
-            }
-            if let service = altViewServices[destination.id] { return service.isEnabled && service.status.failureReason == nil }
-            return false
+            guard destination.enabled, outputs.conflict(for: destination) == nil,
+                  let assignment = destination.native, let target = assignment.monitor else { return false }
+            return nativeOpeningIntents[destination.id]?.token == intent &&
+                nativeOpeningIntents[destination.id]?.monitorIdentity == target.identity && projectionDisplays.resolve(target) != nil
         }
     }
     func closeNativeOutput(_ id: UUID) {
@@ -486,7 +415,7 @@ final class LiveProjectionController: ObservableObject {
         nativeOpeningIntents.removeValue(forKey: output.id)
         projectionDisplays.unlock(owner: output.id)
         updateSleepPrevention()
-        guard windowOpened, nativeOutputs.isEmpty, !altViewServices.values.contains(where: \.hasPublication) else { return }
+        guard windowOpened, nativeOutputs.isEmpty else { return }
         if !hasEligiblePendingDestination {
             let canceledModel = preparingModel
             preparingModel = nil; pendingSource = nil; intent = UUID()
@@ -500,7 +429,6 @@ final class LiveProjectionController: ObservableObject {
     func closeProjector(preservingMessage: Bool = false) {
         if !preservingMessage { dismissMessage() }
         cancelPreparation(); repositionTask?.cancel(); repositionTask = nil
-        for service in altViewServices.values { service.stop() }
         isClosing = true
         // Confidence remains a clock on Stop, without a scripture owner.
         for output in Array(nativeOutputs.values) where output.appearance.profile.standby != .clock { closeNativeOutput(output.id) }
@@ -519,16 +447,14 @@ final class LiveProjectionController: ObservableObject {
     func toggleBlank() {
         guard windowOpened else { return }
         projector.toggleBlank()
-        for service in altViewServices.values { service.setBlanked(projector.isBlanked) }
     }
     func shutdown() {
         cancelPreparation(); preferenceTask?.cancel(); repositionTask?.cancel()
-        for service in altViewServices.values { service.stop(); service.disconnect() }
         for output in Array(nativeOutputs.values) { closeNativeOutput(output.id) }
         deferClearCommittedProjection()
-        discovery.shutdown(); projectionDisplays.closeIdentification()
+        projectionDisplays.closeIdentification()
         if let displayObservation { projectionDisplays.removeObserver(displayObservation) }
-        displayObservation = nil; subscriptions.removeAll(); remoteSubscriptions.removeAll()
+        displayObservation = nil; subscriptions.removeAll()
     }
 }
 

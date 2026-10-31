@@ -118,15 +118,23 @@ struct NativeOutputAssignment: Codable, Equatable, Sendable {
     // Quick edits reuse this copy while it belongs exclusively to this output.
     var quickEditProfileID: UUID?
 }
-struct AltViewOutputAssignment: Codable, Equatable, Sendable {
-    var receiver: AltViewDestination?
-    var template: AltViewContentTemplate? = .scripture
-    // Receiver identity learned through authenticated welcome, also for manual addresses.
-    var receiverID: UUID?
-}
-enum OutputAssignment: Codable, Equatable, Sendable {
+enum OutputAssignment: Equatable, Sendable {
     case native(NativeOutputAssignment)
-    case altView(AltViewOutputAssignment)
+
+    /// Keep the keyed `{"native":…}` wire format even with one case, so older
+    /// documents and FlexibleDestination migration stay compatible.
+    private enum CodingKeys: String, CodingKey { case native }
+}
+extension OutputAssignment: Codable {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self = .native(try values.decode(NativeOutputAssignment.self, forKey: .native))
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        guard case .native(let assignment) = self else { return }
+        try values.encode(assignment, forKey: .native)
+    }
 }
 struct OutputDestination: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
@@ -134,7 +142,6 @@ struct OutputDestination: Codable, Equatable, Identifiable, Sendable {
     var enabled: Bool
     var assignment: OutputAssignment
     var native: NativeOutputAssignment? { if case .native(let value) = assignment { value } else { nil } }
-    var altView: AltViewOutputAssignment? { if case .altView(let value) = assignment { value } else { nil } }
 }
 struct OutputConfiguration: Codable, Equatable {
     var version = 1
@@ -151,12 +158,17 @@ struct OutputConfiguration: Codable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decode(Int.self, forKey: .version)
         profiles = try values.decode([NativeOutputProfile].self, forKey: .profiles)
-        destinations = try values.decode([OutputDestination].self, forKey: .destinations)
-        // Older documents select their first native output, or their first remote
-        // output. An explicit null preserves a deliberately cleared default.
-        defaultDestinationID = values.contains(.defaultDestinationID)
-            ? try values.decodeIfPresent(UUID.self, forKey: .defaultDestinationID)
-            : destinations.first(where: { $0.native != nil })?.id ?? destinations.first?.id
+        // Drop only former remote destinations. Corrupt native rows fail the document.
+        let raw = try values.decode([FlexibleDestination].self, forKey: .destinations)
+        destinations = raw.compactMap(\.destination)
+        // Older documents select their first native output. An explicit null
+        // preserves a deliberately cleared default.
+        if values.contains(.defaultDestinationID) {
+            let saved = try values.decodeIfPresent(UUID.self, forKey: .defaultDestinationID)
+            defaultDestinationID = saved.flatMap { id in destinations.contains { $0.id == id } ? id : nil }
+        } else {
+            defaultDestinationID = destinations.first?.id
+        }
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -171,10 +183,32 @@ struct OutputConfiguration: Codable, Equatable {
         Set(profiles.map(\.id)).count == profiles.count && Set(destinations.map(\.id)).count == destinations.count &&
         destinations.allSatisfy { destination in
             guard !destination.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, destination.name.count <= 80 else { return false }
-            switch destination.assignment {
-            case .native(let value): return profiles.contains { $0.id == value.profileID }
-            case .altView(let value): return (value.receiver?.isValid ?? true) && (value.template?.isValid ?? true)
+            guard case .native(let value) = destination.assignment else { return false }
+            return profiles.contains { $0.id == value.profileID }
+        }
+    }
+
+    /// Decodes native rows; former `altView` assignments become `nil` without failing the document.
+    private struct FlexibleDestination: Decodable {
+        let destination: OutputDestination?
+        private enum CodingKeys: String, CodingKey { case id, name, enabled, assignment }
+        private enum AssignmentKeys: String, CodingKey { case native, altView }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let id = try values.decode(UUID.self, forKey: .id)
+            let name = try values.decode(String.self, forKey: .name)
+            let enabled = try values.decode(Bool.self, forKey: .enabled)
+            let assignment = try values.nestedContainer(keyedBy: AssignmentKeys.self, forKey: .assignment)
+            if assignment.contains(.native) {
+                let native = try assignment.decode(NativeOutputAssignment.self, forKey: .native)
+                destination = OutputDestination(id: id, name: name, enabled: enabled, assignment: .native(native))
+                return
             }
+            if assignment.contains(.altView) {
+                destination = nil
+                return
+            }
+            throw DecodingError.dataCorruptedError(forKey: .assignment, in: values, debugDescription: "Missing native assignment.")
         }
     }
 }
@@ -184,11 +218,11 @@ struct OutputConfiguration: Codable, Equatable {
 final class OutputConfigurationStore: ObservableObject {
     @Published private(set) var configuration: OutputConfiguration
     @Published private(set) var recoveryNotice: String?
+    /// One-time operator notice after former remote destinations were removed on load.
+    @Published private(set) var removedRemoteOutputsNotice: String?
     private let defaults: UserDefaults
     private let displays: ProjectionDisplayManager
     private var unreadableValue: Any?
-    // Live connection/discovery inventory supplies availability; isolated stores can inject it.
-    var receiverIsAvailable: (OutputDestination) -> Bool = { _ in true }
     var canEdit: Bool { recoveryNotice == nil }
     var profiles: [NativeOutputProfile] { configuration.profiles }
     var destinations: [OutputDestination] { configuration.destinations }
@@ -200,10 +234,17 @@ final class OutputConfigurationStore: ObservableObject {
             let data = defaults.data(forKey: AppDefaultsKey.outputConfiguration) ?? Data()
             if let saved = try? JSONDecoder().decode(OutputConfiguration.self, from: data), saved.isValid {
                 configuration = saved
+                if Self.containsFormerRemoteDestinations(in: data) {
+                    // Persist the native-only document and explain the removal once.
+                    save()
+                    removedRemoteOutputsNotice = saved.destinations.isEmpty
+                        ? "Former AltView outputs were removed. Add a native monitor output to continue."
+                        : "Former AltView outputs were removed. Native outputs and profiles were kept."
+                }
             } else {
                 unreadableValue = defaults.object(forKey: AppDefaultsKey.outputConfiguration)
                 recoveryNotice = "Saved outputs are unreadable or from a newer version. They are preserved. Restore defaults to edit outputs; a recovery copy will be retained."
-                configuration = Self.initial(audience: .audience, monitor: nil, receiver: nil)
+                configuration = Self.initial(audience: .audience, monitor: nil)
                 configuration.destinations[0].enabled = false
             }
         } else {
@@ -228,22 +269,12 @@ final class OutputConfigurationStore: ObservableObject {
             audience.translationLayout = defaults.bool(forKey: AppDefaultsKey.projectorDualLayoutVertical) ? .vertical : .horizontal
             audience.transparent = defaults.bool(forKey: AppDefaultsKey.transparentBackground)
             audience.showTranslationNames = defaults.object(forKey: AppDefaultsKey.projectorShowTranslationInfo) == nil || defaults.bool(forKey: AppDefaultsKey.projectorShowTranslationInfo)
-            let receiver = defaults.data(forKey: AppDefaultsKey.altViewDestination).flatMap { try? JSONDecoder().decode(AltViewDestination.self, from: $0) }.flatMap { $0.isValid ? $0 : nil }
-            configuration = Self.initial(audience: audience, monitor: displays.legacyAssignment, receiver: receiver)
-            if let raw = defaults.string(forKey: AppDefaultsKey.altViewTemplate), let index = configuration.destinations.firstIndex(where: { $0.altView != nil }) {
-                var assignment = configuration.destinations[index].altView!
-                let template = AltViewContentTemplate(rawValue: raw)
-                assignment.template = raw.isEmpty ? nil : template.isValid ? template : .scripture
-                configuration.destinations[index].assignment = .altView(assignment)
-            }
+            configuration = Self.initial(audience: audience, monitor: displays.legacyAssignment)
             save()
         }
     }
-    private static func initial(audience: NativeOutputProfile, monitor: ProjectionMonitorTarget?, receiver: AltViewDestination?) -> OutputConfiguration {
-        var destinations = [OutputDestination(name: "Audience", enabled: true, assignment: .native(.init(monitor: monitor, profileID: audience.id)))]
-        if let receiver {
-            destinations.append(OutputDestination(name: "AltView", enabled: true, assignment: .altView(.init(receiver: receiver, receiverID: receiver.receiverIdentity))))
-        }
+    private static func initial(audience: NativeOutputProfile, monitor: ProjectionMonitorTarget?) -> OutputConfiguration {
+        let destinations = [OutputDestination(name: "Audience", enabled: true, assignment: .native(.init(monitor: monitor, profileID: audience.id)))]
         return OutputConfiguration(profiles: [audience, .confidence, .lowerThird], destinations: destinations,
                                    defaultDestinationID: destinations[0].id)
     }
@@ -257,13 +288,6 @@ final class OutputConfigurationStore: ObservableObject {
            let other = others.first(where: { $0.native?.monitor?.identity == target.identity }) {
             return "\(other.name) already uses this monitor. Disable it or choose another monitor."
         }
-        if let assignment = destination.altView, let receiver = assignment.receiver {
-            let identity = assignment.receiverID ?? receiver.receiverIdentity
-            if let other = others.first(where: {
-                guard receiverIsAvailable($0), let value = $0.altView, let saved = value.receiver else { return false }
-                return receiver.account == saved.account || (identity != nil && identity == (value.receiverID ?? saved.receiverIdentity))
-            }) { return "\(other.name) already uses this AltView receiver. Disable it or choose another receiver." }
-        }
         return nil
     }
     @discardableResult func update(_ destination: OutputDestination) -> String? {
@@ -274,10 +298,7 @@ final class OutputConfigurationStore: ObservableObject {
         }
         if let previous = self.destination(destination.id) {
             let changesReservation = (!previous.enabled && destination.enabled) ||
-                previous.native?.monitor?.identity != destination.native?.monitor?.identity ||
-                previous.altView?.receiver?.account != destination.altView?.receiver?.account ||
-                previous.altView?.receiverID != destination.altView?.receiverID ||
-                previous.altView?.receiver?.receiverIdentity != destination.altView?.receiver?.receiverIdentity
+                previous.native?.monitor?.identity != destination.native?.monitor?.identity
             if changesReservation, let conflict = conflict(for: destination) { return conflict }
         }
         var next = configuration
@@ -288,14 +309,13 @@ final class OutputConfigurationStore: ObservableObject {
     }
     @discardableResult func addNative() -> UUID {
         let output = OutputDestination(name: "Native Output", enabled: false, assignment: .native(.init(monitor: nil, profileID: profiles.first(where: { $0.id == NativeOutputProfile.audienceID })?.id ?? profiles[0].id)))
-        if canEdit { configuration.destinations.append(output); save() }
+        if canEdit {
+            configuration.destinations.append(output); save()
+            dismissRemovedRemoteOutputsNotice()
+        }
         return output.id
     }
-    @discardableResult func addAltView() -> UUID {
-        let output = OutputDestination(name: "AltView", enabled: false, assignment: .altView(.init(receiver: nil)))
-        if canEdit { configuration.destinations.append(output); save() }
-        return output.id
-    }
+    func dismissRemovedRemoteOutputsNotice() { removedRemoteOutputsNotice = nil }
     func remove(_ id: UUID) {
         guard canEdit else { return }
         var next = configuration
@@ -348,12 +368,20 @@ final class OutputConfigurationStore: ObservableObject {
     func restoreDefaults() {
         guard let unreadableValue else { return }
         defaults.set(unreadableValue, forKey: AppDefaultsKey.outputRecoveryPrefix + UUID().uuidString)
-        self.unreadableValue = nil; recoveryNotice = nil
-        configuration = Self.initial(audience: .audience, monitor: nil, receiver: nil); save()
+        self.unreadableValue = nil; recoveryNotice = nil; removedRemoteOutputsNotice = nil
+        configuration = Self.initial(audience: .audience, monitor: nil); save()
     }
     private func save() {
         guard canEdit, let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: AppDefaultsKey.outputConfiguration)
+    }
+    /// True when the on-disk document still contains a former remote assignment.
+    private static func containsFormerRemoteDestinations(in data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let destinations = object["destinations"] as? [[String: Any]] else { return false }
+        return destinations.contains { destination in
+            (destination["assignment"] as? [String: Any])?["altView"] != nil
+        }
     }
 }
 
