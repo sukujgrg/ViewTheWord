@@ -9,8 +9,6 @@ let logger = Logger(
 enum AppDefaultsKey {
     static let outputConfiguration = "outputConfiguration"
     static let outputRecoveryPrefix = "outputConfigurationRecovery."
-    static let altViewTemplate = "altViewTemplate"
-    static let altViewDestination = "altViewDestination"
     static let fontSizeVerse = "fontSizeVerse"
     static let fontSizeVerseRef = "fontSizeVerseRef"
     static let projectorPadding = "vStackPadding"

@@ -30,7 +30,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         settings.bibleLibrary.onImport = { [weak self] in self?.importBible() }
         settings.bibleLibrary.onRemove = { [weak self] url in self?.removeBible(url) }
         alertSubscription = library.$alerts.sink { [weak self] _ in self?.scheduleAlertPresentation() }
-        settings.outputs.stopDiscovery()
+        settings.outputs.pauseUpdates()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { presentationTask?.cancel() }
@@ -40,12 +40,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         settings.outputs.reload()
         super.showWindow(sender)
         window?.makeKeyAndOrderFront(sender)
-        if settings.selectedTabViewItemIndex == 0 { settings.outputs.startDiscovery() }
+        if settings.selectedTabViewItemIndex == 0 { settings.outputs.resumeUpdates() }
         scheduleAlertPresentation()
     }
     func windowDidBecomeKey(_ notification: Notification) { scheduleAlertPresentation() }
     func windowWillClose(_ notification: Notification) {
-        settings.outputs.stopDiscovery()
+        settings.outputs.pauseUpdates()
         library.setSettingsPresented(false)
         if let sheet = window?.attachedSheet { window?.endSheet(sheet, returnCode: .cancel) }
     }
