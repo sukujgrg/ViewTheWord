@@ -9,9 +9,9 @@ struct DefaultOutputMenuInput: Equatable {
 
 extension MainWorkspaceController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(showPreview(_:)) { return windowOpened || liveProjection.hasNativeWindows }
+        if menuItem.action == #selector(showPreview(_:)) { return windowOpened || liveProjection.hasOpenOutputs }
         if menuItem.action == #selector(toggleBlank(_:)) { return windowOpened }
-        if menuItem.action == #selector(stopProjection(_:)) { return windowOpened || liveProjection.isProjecting || liveProjection.hasNativeWindows }
+        if menuItem.action == #selector(stopProjection(_:)) { return windowOpened || liveProjection.isProjecting || liveProjection.hasOpenOutputs }
         return true
     }
 }
@@ -51,7 +51,7 @@ extension MainWorkspaceController {
         projectionMenu.addItem(projectionTitle)
         projectionMenu.command("Project selected passage") { [weak self] in self?.projectSelectedPassage(nil) }
         projectionMenu.command("Blank", enabled: windowOpened) { [weak self] in self?.toggleBlank(nil) }
-        projectionMenu.command("Stop", enabled: windowOpened || liveProjection.isProjecting || liveProjection.hasNativeWindows) { [weak self] in self?.stopProjection(nil) }
+        projectionMenu.command("Stop", enabled: windowOpened || liveProjection.isProjecting || liveProjection.hasOpenOutputs) { [weak self] in self?.stopProjection(nil) }
         projectionMenu.addItem(.separator())
         projectionMenu.command("Manage Outputs…") { [weak self] in self?.manageOutputs(nil) }
         projectionOptions.menu = projectionMenu
@@ -86,9 +86,9 @@ extension MainWorkspaceController {
         outputOptions.toolTip = [output.map { "Quick controls for \($0.name). Changes affect only this output." } ?? "Choose a default output for quick controls.", problem].compactMap { $0 }.joined(separator: "\n")
         outputOptions.setAccessibilityLabel("Default output controls" + (output.map { ": \($0.name)" } ?? "") + (problem.map { ". \($0)" } ?? ""))
         menu.addItem(.separator())
-        let profile = output?.native.flatMap { outputs.profile($0.profileID) }
+        let profile = output?.profileID.flatMap(outputs.profile)
         let enabled = problem == nil && profile != nil
-        menu.submenu("Projection monitor", enabled: enabled && output.map { liveProjection.nativeOutputs[$0.id] == nil } == true) { choices in
+        menu.submenu("Projection monitor", enabled: enabled && output?.native != nil && output.map { liveProjection.nativeOutputs[$0.id] == nil } == true) { choices in
             let selected = output?.native?.monitor
             choices.command("None", checked: selected == nil, enabled: enabled) { [weak self] in
                 if let output { self?.editDefaultMonitor(output.id, target: nil) }

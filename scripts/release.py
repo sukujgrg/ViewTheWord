@@ -346,19 +346,23 @@ def next_build_number(previous):
 def verify_arm64_app(app):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     framework = app / "Contents/Frameworks/Sparkle.framework"
-    binaries = [app / "Contents/MacOS" / info["CFBundleExecutable"]]
+    helper = app / "Contents/Helpers/ViewTheWordNetworkHelper"
+    omt = app / "Contents/Frameworks/OMT"
+    binaries = [app / "Contents/MacOS" / info["CFBundleExecutable"], helper]
     binaries.extend(framework / path for path in (
         "Sparkle", "Autoupdate", "Updater.app/Contents/MacOS/Updater",
         "XPCServices/Installer.xpc/Contents/MacOS/Installer",
         "XPCServices/Downloader.xpc/Contents/MacOS/Downloader"))
+    binaries.extend(omt / name for name in ("libomt.dylib", "libvmx.dylib"))
     for binary in binaries:
         if not binary.is_file() or not binary.resolve().is_relative_to(app.resolve()):
             raise ReleaseError(f"Required executable is missing or outside the app: {binary}")
         run("lipo", binary, "-verify_arch", "arm64")
-    # Sparkle ships prebuilt universal helpers; require their arm64 slice without
-    # rewriting third-party binaries. Our executable must be arm64 only.
-    if run("lipo", binaries[0], "-archs", capture=True).split() != ["arm64"]:
-        raise ReleaseError("ViewTheWord must be built for arm64 only.")
+    # Sparkle and VMX ship prebuilt universal binaries; require their arm64 slice
+    # without rewriting third-party binaries. Our own binaries must be arm64 only.
+    for owned in (binaries[0], helper, omt / "libomt.dylib"):
+        if run("lipo", owned, "-archs", capture=True).split() != ["arm64"]:
+            raise ReleaseError(f"{owned.name} must be built for arm64 only.")
     return binaries
 
 
@@ -387,10 +391,13 @@ def verify_app(app, state, team):
                       capture=True, include_stderr=True)
         flags = re.search(r"\bflags=0x([0-9a-fA-F]+)\b", details)
         identity = re.search(r"^TeamIdentifier=(.+)$", details, re.MULTILINE)
-        if not flags or not int(flags[1], 16) & 0x10000:
+        identifier = re.search(r"^Identifier=(.+)$", details, re.MULTILINE)
+        if binary.suffix != ".dylib" and (not flags or not int(flags[1], 16) & 0x10000):
             raise ReleaseError(f"Hardened runtime is missing for {binary} (arm64).")
         if not identity or identity[1] != team:
             raise ReleaseError(f"Signing team differs from DEVELOPMENT_TEAM for {binary} (arm64).")
+        if binary.suffix == ".dylib":
+            continue
         xml = run("codesign", "-d", "--arch", "arm64", "--entitlements", "-", "--xml", binary, capture=True)
         entitlements = plistlib.loads(xml.encode()) if xml else {}
         if entitlements.get("com.apple.security.get-task-allow"):
@@ -400,6 +407,11 @@ def verify_app(app, state, team):
             lookups = entitlements.get("com.apple.security.temporary-exception.mach-lookup.global-name", [])
             if entitlements.get("com.apple.security.app-sandbox") is not True or not expected_lookups.issubset(lookups):
                 raise ReleaseError("App Sandbox or Sparkle communication entitlements are missing (arm64).")
+        elif binary.name == "ViewTheWordNetworkHelper":
+            if not identifier or identifier[1] != "com.suku.ViewTheWord.network-helper":
+                raise ReleaseError("Network helper signing identifier is missing or unexpected (arm64).")
+            if entitlements.get("com.apple.security.cs.disable-library-validation") is not True:
+                raise ReleaseError("Network helper disable-library-validation entitlement is missing (arm64).")
 
 
 def notarize(directory, state, args, notary_zip):
@@ -513,7 +525,7 @@ def prepare(directory, state, args):
             source_commit(state["commit"])
             run("xcodebuild", "-project", PROJECT, "-scheme", APP_NAME, "-configuration", "Release",
                 "-derivedDataPath", derived, "-archivePath", archive, "archive",
-                "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO", "SKIP_INSTALL=NO",
+                "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO",
                 "STRIP_INSTALLED_PRODUCT=YES", "COPY_PHASE_STRIP=YES",
                 f"CURRENT_PROJECT_VERSION={state['build']}", f"VTW_SOURCE_COMMIT={state['commit']}")
             source_commit(state["commit"])

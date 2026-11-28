@@ -144,6 +144,19 @@ struct ProjectorViewData: Equatable, Sendable {
     static let empty = Self(title: "", primaryText: "", secondaryText: nil, primaryTranslationName: "", secondaryTranslationName: nil)
 }
 
+extension NativeOutputProfile {
+    /// Used by both output and preview. Missing secondary consumes no layout space.
+    func components(in data: ProjectorViewData) -> OutputScriptureComponents {
+        let secondary = data.secondaryText.flatMap { text in
+            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == "\u{200c}" ? nil : text
+        }
+        return OutputScriptureComponents(primary: showPrimary ? data.primaryText : nil,
+            secondary: showSecondary ? secondary : nil, reference: showReference ? data.title : nil,
+            primaryName: showTranslationNames && showPrimary ? data.primaryTranslationName : nil,
+            secondaryName: showTranslationNames && showSecondary && secondary != nil ? data.secondaryTranslationName : nil)
+    }
+}
+
 struct PreparedProjection: Sendable {
     let data: ProjectorViewData
     let owner: ProjectionOwner

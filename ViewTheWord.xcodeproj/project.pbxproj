@@ -7,6 +7,42 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		N0UT0000000000000000000000000414 /* NDIRuntimeInstallation.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000115 /* NDIRuntimeInstallation.swift */; };
+		N0UT0000000000000000000000000413 /* NetworkMachMailbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000110 /* NetworkMachMailbox.swift */; };
+		N0UT0000000000000000000000000412 /* NetworkMachBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000111 /* NetworkMachBridge.c */; };
+		N0UT0000000000000000000000000201 /* NativeOutputAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000101 /* NativeOutputAppearance.swift */; };
+		N0UT0000000000000000000000000202 /* OutputStandbyClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000102 /* OutputStandbyClock.swift */; };
+		N0UT0000000000000000000000000203 /* NetworkScripture.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000103 /* NetworkScripture.swift */; };
+		N0UT0000000000000000000000000204 /* NetworkScriptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000104 /* NetworkScriptureView.swift */; };
+		N0UT0000000000000000000000000205 /* NetworkOutputSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000105 /* NetworkOutputSettings.swift */; };
+		N0UT0000000000000000000000000206 /* NetworkOutputRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000106 /* NetworkOutputRouter.swift */; };
+		N0UT0000000000000000000000000207 /* NetworkOutputSettingsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000107 /* NetworkOutputSettingsEditor.swift */; };
+		N0UT0000000000000000000000000208 /* NetworkHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000108 /* NetworkHelperProtocol.swift */; };
+		N0UT0000000000000000000000000209 /* NetworkHelperSupervisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000109 /* NetworkHelperSupervisor.swift */; };
+		N0UT0000000000000000000000000210 /* NetworkMachMailbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000110 /* NetworkMachMailbox.swift */; };
+		N0UT0000000000000000000000000211 /* NetworkMachBridge.c in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000111 /* NetworkMachBridge.c */; };
+		N0UT0000000000000000000000000213 /* NetworkContentRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000113 /* NetworkContentRoute.swift */; };
+		N0UT0000000000000000000000000214 /* NetworkRenderAdmission.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000114 /* NetworkRenderAdmission.swift */; };
+		N0UT0000000000000000000000000215 /* NDIRuntimeInstallation.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000115 /* NDIRuntimeInstallation.swift */; };
+		N0UT0000000000000000000000000216 /* OMTDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000116 /* OMTDiagnostics.swift */; };
+		N0UT0000000000000000000000000217 /* NetworkAudioTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000117 /* NetworkAudioTrace.swift */; };
+		N0UT0000000000000000000000000400 /* NetworkHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000108 /* NetworkHelperProtocol.swift */; };
+		N0UT0000000000000000000000000401 /* NetworkScripture.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000103 /* NetworkScripture.swift */; };
+		N0UT0000000000000000000000000402 /* NetworkScriptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000104 /* NetworkScriptureView.swift */; };
+		N0UT0000000000000000000000000403 /* NetworkOutputSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000105 /* NetworkOutputSettings.swift */; };
+		N0UT0000000000000000000000000404 /* NativeOutputAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000101 /* NativeOutputAppearance.swift */; };
+		N0UT0000000000000000000000000405 /* OutputStandbyClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000102 /* OutputStandbyClock.swift */; };
+		N0UT0000000000000000000000000406 /* OMTDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000116 /* OMTDiagnostics.swift */; };
+		N0UT0000000000000000000000000407 /* NetworkAudioTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000117 /* NetworkAudioTrace.swift */; };
+		N0UT0000000000000000000000000410 /* AppConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03EEAE4E28793D69008EC35C /* AppConstants.swift */; };
+		N0UT0000000000000000000000000411 /* ProjectorTextLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC37320280273435EB081B0 /* ProjectorTextLayout.swift */; };
+		N0UT000000000000000000000000030C /* ViewTheWordNetworkHelper in Embed output helper */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000301 /* ViewTheWordNetworkHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		N0UT000000000000000000000000030E /* libomt.dylib in Embed OMT runtime */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000310 /* libomt.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		N0UT000000000000000000000000030F /* libvmx.dylib in Embed OMT runtime */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000311 /* libvmx.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		N0UT0000000000000000000000000313 /* LICENSE.txt in OMT notices */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000317 /* LICENSE.txt */; };
+		N0UT0000000000000000000000000314 /* provenance.json in OMT notices */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000318 /* provenance.json */; };
+		N0UT0000000000000000000000000315 /* README.md in OMT notices */ = {isa = PBXBuildFile; fileRef = N0UT0000000000000000000000000319 /* README.md */; };
+		N0UT0000000000000000000000000316 /* PATCHES.md in OMT notices */ = {isa = PBXBuildFile; fileRef = N0UT000000000000000000000000031A /* PATCHES.md */; };
 		D17120261014000000000004 /* OutputProfileEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17020261014000000000004 /* OutputProfileEditor.swift */; };
 		D17120261014000000000003 /* ManageOutputsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17020261014000000000003 /* ManageOutputsController.swift */; };
 		D17120261014000000000001 /* OutputConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17020261014000000000001 /* OutputConfiguration.swift */; };
@@ -51,6 +87,30 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		N0UT0000000000000000000000000101 /* NativeOutputAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Native/NativeOutputAppearance.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000102 /* OutputStandbyClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Native/OutputStandbyClock.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000103 /* NetworkScripture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/NetworkScripture.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000104 /* NetworkScriptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/NetworkScriptureView.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000105 /* NetworkOutputSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/NetworkOutputSettings.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000106 /* NetworkOutputRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/NetworkOutputRouter.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000107 /* NetworkOutputSettingsEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/NetworkOutputSettingsEditor.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000108 /* NetworkHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/IPC/NetworkHelperProtocol.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000109 /* NetworkHelperSupervisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/IPC/NetworkHelperSupervisor.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000110 /* NetworkMachMailbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/IPC/NetworkMachMailbox.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000111 /* NetworkMachBridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Network/IPC/NetworkMachBridge.c; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000112 /* NetworkMachBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Network/IPC/NetworkMachBridge.h; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000113 /* NetworkContentRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/Media/NetworkContentRoute.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000114 /* NetworkRenderAdmission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/Media/NetworkRenderAdmission.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000115 /* NDIRuntimeInstallation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/Transports/NDI/NDIRuntimeInstallation.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000116 /* OMTDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/Transports/OMT/OMTDiagnostics.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000117 /* NetworkAudioTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Network/Diagnostics/NetworkAudioTrace.swift; sourceTree = "<group>"; };
+		N0UT0000000000000000000000000301 /* ViewTheWordNetworkHelper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = ViewTheWordNetworkHelper; sourceTree = BUILT_PRODUCTS_DIR; };
+		N0UT0000000000000000000000000310 /* libomt.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = Vendor/OMT/lib/libomt.dylib; sourceTree = SOURCE_ROOT; };
+		N0UT0000000000000000000000000311 /* libvmx.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; path = Vendor/OMT/lib/libvmx.dylib; sourceTree = SOURCE_ROOT; };
+		N0UT0000000000000000000000000317 /* LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Vendor/OMT/LICENSE.txt; sourceTree = SOURCE_ROOT; };
+		N0UT0000000000000000000000000318 /* provenance.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Vendor/OMT/provenance.json; sourceTree = SOURCE_ROOT; };
+		N0UT0000000000000000000000000319 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Vendor/OMT/README.md; sourceTree = SOURCE_ROOT; };
+		N0UT000000000000000000000000031A /* PATCHES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Vendor/OMT/PATCHES.md; sourceTree = SOURCE_ROOT; };
 		D17020261014000000000004 /* OutputProfileEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppKit/OutputProfileEditor.swift; sourceTree = "<group>"; };
 		D17020261014000000000003 /* ManageOutputsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppKit/ManageOutputsController.swift; sourceTree = "<group>"; };
 		D17020261014000000000001 /* OutputConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/OutputConfiguration.swift; sourceTree = "<group>"; };
@@ -98,6 +158,18 @@
 		C0DE09110000000000000010 /* ChapterGridController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppKit/ChapterGridController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		N0UT0000000000000000000000000302 /* ViewTheWordNetworkHelper */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ViewTheWordNetworkHelper; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+
+		N0UT000000000000000000000000030B /* Embed output helper */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "$(CONTENTS_FOLDER_PATH)/Helpers"; dstSubfolderSpec = 16; files = (N0UT000000000000000000000000030C /* ViewTheWordNetworkHelper in Embed output helper */,); name = "Embed output helper"; runOnlyForDeploymentPostprocessing = 0; };
+		N0UT000000000000000000000000030D /* Embed OMT runtime */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "$(FRAMEWORKS_FOLDER_PATH)/OMT"; dstSubfolderSpec = 16; files = (N0UT000000000000000000000000030E /* libomt.dylib in Embed OMT runtime */,N0UT000000000000000000000000030F /* libvmx.dylib in Embed OMT runtime */,); name = "Embed OMT runtime"; runOnlyForDeploymentPostprocessing = 0; };
+		N0UT0000000000000000000000000312 /* OMT notices */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/OMT"; dstSubfolderSpec = 16; files = (N0UT0000000000000000000000000313 /* LICENSE.txt in OMT notices */,N0UT0000000000000000000000000314 /* provenance.json in OMT notices */,N0UT0000000000000000000000000315 /* README.md in OMT notices */,N0UT0000000000000000000000000316 /* PATCHES.md in OMT notices */,); name = "OMT notices"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFrameworksBuildPhase section */
 		03A1D25D28672D1700511E73 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -107,9 +179,42 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+
+		N0UT0000000000000000000000000305 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+
+		N0UT0000000000000000000000000320 /* Output */ = {
+			isa = PBXGroup;
+			children = (
+				N0UT0000000000000000000000000101 /* NativeOutputAppearance.swift */,
+				N0UT0000000000000000000000000102 /* OutputStandbyClock.swift */,
+				N0UT0000000000000000000000000103 /* NetworkScripture.swift */,
+				N0UT0000000000000000000000000104 /* NetworkScriptureView.swift */,
+				N0UT0000000000000000000000000105 /* NetworkOutputSettings.swift */,
+				N0UT0000000000000000000000000106 /* NetworkOutputRouter.swift */,
+				N0UT0000000000000000000000000107 /* NetworkOutputSettingsEditor.swift */,
+				N0UT0000000000000000000000000108 /* NetworkHelperProtocol.swift */,
+				N0UT0000000000000000000000000109 /* NetworkHelperSupervisor.swift */,
+				N0UT0000000000000000000000000110 /* NetworkMachMailbox.swift */,
+				N0UT0000000000000000000000000111 /* NetworkMachBridge.c */,
+				N0UT0000000000000000000000000112 /* NetworkMachBridge.h */,
+				N0UT0000000000000000000000000113 /* NetworkContentRoute.swift */,
+				N0UT0000000000000000000000000114 /* NetworkRenderAdmission.swift */,
+				N0UT0000000000000000000000000115 /* NDIRuntimeInstallation.swift */,
+				N0UT0000000000000000000000000116 /* OMTDiagnostics.swift */,
+				N0UT0000000000000000000000000117 /* NetworkAudioTrace.swift */,
+			);
+			path = Output;
+			sourceTree = "<group>";
+		};
 		033226FB2876908800336EDD /* Resources */ = {
 			isa = PBXGroup;
 			children = (
@@ -127,6 +232,7 @@
 				B229A7A32F4993B900EF8FAD /* VERSION */,
 				B26FEF51287B9F6900DAD012 /* README.md */,
 				03A1D26228672D1700511E73 /* ViewTheWord */,
+				N0UT0000000000000000000000000302 /* ViewTheWordNetworkHelper */,
 				03A1D26128672D1700511E73 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -135,6 +241,7 @@
 			isa = PBXGroup;
 			children = (
 				03A1D26028672D1700511E73 /* ViewTheWord.app */,
+				N0UT0000000000000000000000000301 /* ViewTheWordNetworkHelper */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -147,6 +254,7 @@
 				B2B7BDE52BE4A13B00A1CB41 /* ViewTheWordRelease.entitlements */,
 				033226FB2876908800336EDD /* Resources */,
 				C09E00000000000000000001 /* Core */,
+				N0UT0000000000000000000000000320 /* Output */,
 				038BC61F287410DA005B8728 /* Info.plist */,
 				03A1D26328672D1700511E73 /* ViewTheWordApp.swift */,
 				03A1D26528672D1700511E73 /* HelpView.swift */,
@@ -212,10 +320,14 @@
 				03A1D25C28672D1700511E73 /* Sources */,
 				03A1D25D28672D1700511E73 /* Frameworks */,
 				03A1D25E28672D1700511E73 /* Resources */,
+				N0UT000000000000000000000000030B /* Embed output helper */,
+				N0UT000000000000000000000000030D /* Embed OMT runtime */,
+				N0UT0000000000000000000000000312 /* OMT notices */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				N0UT0000000000000000000000000309 /* PBXTargetDependency */,
 			);
 			name = ViewTheWord;
 			packageProductDependencies = (
@@ -224,6 +336,26 @@
 			productName = PresentV;
 			productReference = 03A1D26028672D1700511E73 /* ViewTheWord.app */;
 			productType = "com.apple.product-type.application";
+		};
+
+		N0UT0000000000000000000000000303 /* ViewTheWordNetworkHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = N0UT0000000000000000000000000308 /* Build configuration list for PBXNativeTarget "ViewTheWordNetworkHelper" */;
+			buildPhases = (
+				N0UT0000000000000000000000000304 /* Sources */,
+				N0UT0000000000000000000000000305 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				N0UT0000000000000000000000000302 /* ViewTheWordNetworkHelper */,
+			);
+			name = ViewTheWordNetworkHelper;
+			productName = ViewTheWordNetworkHelper;
+			productReference = N0UT0000000000000000000000000301 /* ViewTheWordNetworkHelper */;
+			productType = "com.apple.product-type.tool";
 		};
 /* End PBXNativeTarget section */
 
@@ -237,6 +369,9 @@
 				TargetAttributes = {
 					03A1D25F28672D1700511E73 = {
 						CreatedOnToolsVersion = 13.4.1;
+					};
+					N0UT0000000000000000000000000303 = {
+						CreatedOnToolsVersion = 26.0;
 					};
 				};
 			};
@@ -257,6 +392,7 @@
 			projectRoot = "";
 			targets = (
 				03A1D25F28672D1700511E73 /* ViewTheWord */,
+				N0UT0000000000000000000000000303 /* ViewTheWordNetworkHelper */,
 			);
 		};
 /* End PBXProject section */
@@ -298,6 +434,26 @@
 		};
 /* End PBXShellScriptBuildPhase section */
 
+/* Begin PBXContainerItemProxy section */
+
+		N0UT000000000000000000000000030A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 03A1D25828672D1700511E73 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = N0UT0000000000000000000000000303;
+			remoteInfo = ViewTheWordNetworkHelper;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+
+		N0UT0000000000000000000000000309 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = N0UT0000000000000000000000000303 /* ViewTheWordNetworkHelper */;
+			targetProxy = N0UT000000000000000000000000030A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin PBXSourcesBuildPhase section */
 		03A1D25C28672D1700511E73 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -317,6 +473,22 @@
 				03EFCF7928703DC500A69AD2 /* ProjectorView.swift in Sources */,
 				03A1D26628672D1700511E73 /* HelpView.swift in Sources */,
 				C0DE09100000000000000010 /* ChapterGridController.swift in Sources */,
+				N0UT0000000000000000000000000201 /* NativeOutputAppearance.swift in Sources */,
+				N0UT0000000000000000000000000202 /* OutputStandbyClock.swift in Sources */,
+				N0UT0000000000000000000000000203 /* NetworkScripture.swift in Sources */,
+				N0UT0000000000000000000000000204 /* NetworkScriptureView.swift in Sources */,
+				N0UT0000000000000000000000000205 /* NetworkOutputSettings.swift in Sources */,
+				N0UT0000000000000000000000000206 /* NetworkOutputRouter.swift in Sources */,
+				N0UT0000000000000000000000000207 /* NetworkOutputSettingsEditor.swift in Sources */,
+				N0UT0000000000000000000000000208 /* NetworkHelperProtocol.swift in Sources */,
+				N0UT0000000000000000000000000209 /* NetworkHelperSupervisor.swift in Sources */,
+				N0UT0000000000000000000000000210 /* NetworkMachMailbox.swift in Sources */,
+				N0UT0000000000000000000000000211 /* NetworkMachBridge.c in Sources */,
+				N0UT0000000000000000000000000213 /* NetworkContentRoute.swift in Sources */,
+				N0UT0000000000000000000000000214 /* NetworkRenderAdmission.swift in Sources */,
+				N0UT0000000000000000000000000215 /* NDIRuntimeInstallation.swift in Sources */,
+				N0UT0000000000000000000000000216 /* OMTDiagnostics.swift in Sources */,
+				N0UT0000000000000000000000000217 /* NetworkAudioTrace.swift in Sources */,
 				C0DE09100000000000000006 /* WorkspaceProjection.swift in Sources */,
 				D17120261014000000000001 /* OutputConfiguration.swift in Sources */,
 				D17120261014000000000003 /* ManageOutputsController.swift in Sources */,
@@ -341,9 +513,33 @@
 				);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+
+		N0UT0000000000000000000000000304 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				N0UT0000000000000000000000000400 /* NetworkHelperProtocol.swift in Sources */,
+				N0UT0000000000000000000000000401 /* NetworkScripture.swift in Sources */,
+				N0UT0000000000000000000000000402 /* NetworkScriptureView.swift in Sources */,
+				N0UT0000000000000000000000000403 /* NetworkOutputSettings.swift in Sources */,
+				N0UT0000000000000000000000000404 /* NativeOutputAppearance.swift in Sources */,
+				N0UT0000000000000000000000000405 /* OutputStandbyClock.swift in Sources */,
+				N0UT0000000000000000000000000406 /* OMTDiagnostics.swift in Sources */,
+				N0UT0000000000000000000000000407 /* NetworkAudioTrace.swift in Sources */,
+				N0UT0000000000000000000000000410 /* AppConstants.swift in Sources */,
+				N0UT0000000000000000000000000412 /* NetworkMachBridge.c in Sources */,
+				N0UT0000000000000000000000000413 /* NetworkMachMailbox.swift in Sources */,
+				N0UT0000000000000000000000000414 /* NDIRuntimeInstallation.swift in Sources */,
+				N0UT0000000000000000000000000411 /* ProjectorTextLayout.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+
+		N0UT0000000000000000000000000306 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = arm64; CODE_SIGN_STYLE = Automatic; CODE_SIGN_IDENTITY = "Apple Development"; DEVELOPMENT_TEAM = E5N29VFW8T; ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = NO; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.suku.ViewTheWord.network-helper"; OTHER_CODE_SIGN_FLAGS = "--identifier com.suku.ViewTheWord.network-helper"; SWIFT_OBJC_BRIDGING_HEADER = "ViewTheWordNetworkHelper/HelperBridgingHeader.h"; CODE_SIGN_ENTITLEMENTS = "ViewTheWordNetworkHelper/ViewTheWordNetworkHelper.entitlements"; OTHER_LDFLAGS = "$(inherited) -lbsm"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks/OMT"; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; SWIFT_APPROACHABLE_CONCURRENCY = YES; SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated; }; name = Debug; };
+		N0UT0000000000000000000000000307 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = arm64; CODE_SIGN_STYLE = Automatic; CODE_SIGN_IDENTITY = "Apple Development"; DEVELOPMENT_TEAM = E5N29VFW8T; ENABLE_HARDENED_RUNTIME = YES; ENABLE_APP_SANDBOX = NO; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.suku.ViewTheWord.network-helper"; OTHER_CODE_SIGN_FLAGS = "--identifier com.suku.ViewTheWord.network-helper"; SWIFT_OBJC_BRIDGING_HEADER = "ViewTheWordNetworkHelper/HelperBridgingHeader.h"; CODE_SIGN_ENTITLEMENTS = "ViewTheWordNetworkHelper/ViewTheWordNetworkHelper.entitlements"; OTHER_LDFLAGS = "$(inherited) -lbsm"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks/OMT"; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; SWIFT_APPROACHABLE_CONCURRENCY = YES; SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated; }; name = Release; };
 		03A1D26D28672D1800511E73 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -485,6 +681,7 @@
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readonly;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
@@ -501,6 +698,12 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = suku.ViewTheWord;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "ViewTheWord/Output/Network/IPC/NetworkMachBridge.h";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/ViewTheWord/Output/Network/IPC";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
@@ -535,6 +738,7 @@
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readonly;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = NO;
 				ENABLE_RESOURCE_ACCESS_CALENDARS = NO;
@@ -552,6 +756,12 @@
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				ONLY_ACTIVE_ARCH = NO;
 				PRODUCT_BUNDLE_IDENTIFIER = suku.ViewTheWord;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "ViewTheWord/Output/Network/IPC/NetworkMachBridge.h";
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/ViewTheWord/Output/Network/IPC";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				RUNTIME_EXCEPTION_ALLOW_DYLD_ENVIRONMENT_VARIABLES = NO;
 				RUNTIME_EXCEPTION_ALLOW_JIT = NO;
@@ -569,6 +779,16 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+
+		N0UT0000000000000000000000000308 /* Build configuration list for PBXNativeTarget "ViewTheWordNetworkHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				N0UT0000000000000000000000000306 /* Debug */,
+				N0UT0000000000000000000000000307 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		03A1D25B28672D1700511E73 /* Build configuration list for PBXProject "ViewTheWord" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

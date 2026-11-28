@@ -937,8 +937,8 @@ struct NativeWorkspaceReview {
 
     @MainActor private static func checkOutputListActions(_ outputs: ManageOutputsController, window: NSWindow) async throws {
         let live = outputs.live, original = outputs.live.outputs.configuration
-        precondition(outputs.addOutputButton.image != nil)
-        outputs.addOutputButton.performClick(nil)
+        precondition(outputs.addOutputMenu.itemArray.first?.image != nil)
+        NSApp.sendAction(outputs.addNativeItem.action!, to: outputs.addNativeItem.target, from: outputs.addNativeItem)
         let added = live.outputs.destinations.last!
         precondition(added.native != nil && !added.enabled && outputs.defaultButton.isEnabled)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -947,11 +947,11 @@ struct NativeWorkspaceReview {
         func alignmentFrame(_ button: NSButton) -> NSRect {
             button.superview!.convert(button.alignmentRect(forFrame: button.frame), to: outputs.view)
         }
-        let addFrame = alignmentFrame(outputs.addOutputButton)
+        let addFrame = alignmentFrame(outputs.addOutputMenu)
         let defaultFrame = alignmentFrame(outputs.defaultButton)
         precondition(abs(addFrame.minX - listFrame.minX) < 1 && abs(defaultFrame.maxX - listFrame.maxX) < 1)
         precondition(outputs.table.focusRingType == .none && list.focusRingType == .none)
-        for button in [outputs.addOutputButton, outputs.removeOutputButton, outputs.defaultButton] {
+        for button in [outputs.addOutputMenu, outputs.removeOutputButton, outputs.defaultButton] {
             let alignment = button.alignmentRect(forFrame: button.frame)
             guard button.controlSize == .small && button.bezelStyle == .rounded && alignment.height > 0,
                   button.frame.width >= button.intrinsicContentSize.width - 1 else {
@@ -972,11 +972,11 @@ struct NativeWorkspaceReview {
         live.outputs.setDefaultDestination(original.defaultDestinationID); outputs.reload()
         precondition(live.outputs.configuration == original)
         outputs.selectProfile(NativeOutputProfile.audienceID)
-        precondition(outputs.addOutputButton.isHiddenOrHasHiddenAncestor && !outputs.addProfileButton.isHiddenOrHasHiddenAncestor)
+        precondition(outputs.addOutputMenu.isHiddenOrHasHiddenAncestor && !outputs.addProfileButton.isHiddenOrHasHiddenAncestor)
         outputs.selectDestination(original.destinations[0].id)
         window.contentView?.layoutSubtreeIfNeeded()
-        precondition(!outputs.addOutputButton.isHiddenOrHasHiddenAncestor && outputs.addProfileButton.isHiddenOrHasHiddenAncestor)
-        precondition(alignmentFrame(outputs.addOutputButton).height > 0)
+        precondition(!outputs.addOutputMenu.isHiddenOrHasHiddenAncestor && outputs.addProfileButton.isHiddenOrHasHiddenAncestor)
+        precondition(alignmentFrame(outputs.addOutputMenu).height > 0)
         precondition(abs(alignmentFrame(outputs.defaultButton).maxX - listFrame.maxX) < 1)
         reviewLog("PASS output footer: aligned native + / minus / Make Default, real name-editor commit, disabled default, removal to None, and retained mode-specific footers without an outer focus ring")
     }
@@ -1068,7 +1068,7 @@ struct NativeWorkspaceReview {
             // or resize between tab changes: either would mask this regression.
             try await Task.sleep(nanoseconds: 100_000_000)
             try checkSize(size)
-            precondition(outputs.table.numberOfRows == 0 && outputs.addOutputButton.isEnabled &&
+            precondition(outputs.table.numberOfRows == 0 && outputs.addOutputMenu.isEnabled &&
                          !outputs.removeOutputButton.isEnabled && !outputs.defaultButton.isEnabled)
             if let captureName { try capture(captureName) }
             settings.settings.selectedTabViewItemIndex = 1
@@ -1100,7 +1100,7 @@ struct NativeWorkspaceReview {
         outputs.section.selectedSegment = 0
         NSApp.sendAction(outputs.section.action!, to: outputs.section.target, from: outputs.section)
         try await checkEmptyAndLibrary(size)
-        outputs.addOutputButton.performClick(nil)
+        NSApp.sendAction(outputs.addNativeItem.action!, to: outputs.addNativeItem.target, from: outputs.addNativeItem)
         try await Task.sleep(nanoseconds: 100_000_000)
         precondition(live.outputs.destinations.count == 1 && outputs.removeOutputButton.isEnabled)
         click(outputs.removeOutputButton, rect: outputs.removeOutputButton.bounds, window: window)
@@ -1294,3 +1294,541 @@ struct NativeWorkspaceReview {
         try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("settings-library-empty.png"))
         reviewLog("PASS native Manage Outputs: light/dark destinations and profiles, tracking drafts, one-point arrows and Option-arrows with range limits, keyboard commits, reopening, library selection, removal cancellation, empty catalog")
     }
+    @MainActor static func checkSettingsImportLifecycle(output: URL) async throws {
+        let importer = ReviewImportGate()
+        let library = BibleLibrary(preloadedURLs: [], importer: { url, _, replace in
+            try await importer.run(url, replace: replace)
+        })
+        let settings = SettingsWindowController(library: library)
+        let window = settings.window!
+        positionFixtureWindow(window)
+        defer { settings.close() }
+        for response in [NSApplication.ModalResponse.abort, .alertFirstButtonReturn] {
+            settings.showWindow(nil)
+            try await waitUntil { window.isKeyWindow }
+            let existing = output.appendingPathComponent("ENG_SETTINGS.bible")
+            let later = output.appendingPathComponent("ENG_LATER.bible")
+            library.importFile(existing, presenter: .settings)
+            library.importFile(later, presenter: .main)
+            try await waitUntil { await importer.waiting }
+            await importer.finish(.failure(BibleImportError.bibleAlreadyExists(existing.lastPathComponent)))
+            // Settings opens on Manage Outputs. Its import decision must still appear.
+            try await waitUntil { window.attachedSheet != nil }
+            let prompt = library.alert(for: .settings)!
+            window.endSheet(window.attachedSheet!, returnCode: response)
+            try await waitUntil { await importer.waiting }
+            let replacing = await importer.isReplacing
+            if response == .alertFirstButtonReturn {
+                precondition(replacing, "Only explicit Replace retries the existing file")
+                await importer.finish(.success(existing))
+                try await waitUntil { await importer.waiting }
+            } else { precondition(!replacing, "A non-button dismissal cancels replacement") }
+            await importer.finish(.success(later))
+            try await waitUntil { !library.isImporting }
+            library.completeAlert(prompt.id, replaceExisting: true)
+            if response == .alertFirstButtonReturn {
+                try await waitUntil { window.attachedSheet != nil }
+                let notice = library.alert(for: .settings)!
+                window.endSheet(window.attachedSheet!, returnCode: .alertFirstButtonReturn)
+                try await waitUntil { library.alert(for: .settings)?.id != notice.id }
+            }
+            while let alert = library.alerts.first { library.completeAlert(alert.id) }
+        }
+
+        // Closing while validation is pending must release later Finder files
+        // even if Settings is reopened before that validation finishes.
+        let existing = output.appendingPathComponent("ENG_CLOSEDSETTINGS.bible")
+        let later = output.appendingPathComponent("ENG_AFTERCLOSE.bible")
+        library.importFile(existing, presenter: .settings)
+        library.importFile(later, presenter: .main)
+        try await waitUntil { await importer.waiting }
+        settings.close()
+        settings.showWindow(nil)
+        await importer.finish(.failure(BibleImportError.bibleAlreadyExists(existing.lastPathComponent)))
+        try await waitUntil { await importer.waiting }
+        let replacingAfterClose = await importer.isReplacing
+        precondition(!replacingAfterClose)
+        await importer.finish(.success(later))
+        try await waitUntil { !library.isImporting && library.urls.contains(later) }
+        precondition(!library.alerts.contains { if case .replacement = $0.content { return true }; return false })
+        if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
+        reviewLog("PASS Settings import sheets: Manage Outputs presentation, non-button cancellation, explicit replacement, closing during validation resumes later files")
+    }
+
+    @MainActor static func sendKey(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], window: NSWindow) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+        window.sendEvent(event)
+    }
+    @MainActor static func command(_ key: String, modifiers: NSEvent.ModifierFlags, code: UInt16, window: NSWindow) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+        precondition(NSApp.mainMenu!.performKeyEquivalent(with: event), "Menu key equivalent must route through the active window")
+    }
+    @MainActor static func invoke(_ title: String, in menu: NSMenu) {
+        let item = menu.items.first { $0.title == title }!
+        precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
+    }
+    @MainActor static func activateSaved(_ reference: VerseReference, in saved: NativeSidebarController, window: NSWindow) {
+        let outline = saved.outline
+        let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarNode)?.reference == reference }!
+        outline.scrollRowToVisible(row)
+        window.contentView?.layoutSubtreeIfNeeded()
+        click(outline, rect: outline.rect(ofRow: row), window: window)
+    }
+    @MainActor static func checkSavedActivation(_ workspace: MainWorkspaceController, window: NSWindow) async throws {
+        let historyBefore = workspace.history.entries
+        workspace.navigate(to: VerseReference(book: "John", chapter: 3, verse: 16)!, project: true, focusVerses: false)
+        try await settle(workspace)
+        for (saved, mode) in [(workspace.savedBookmarks, SearchMode.wordSearch), (workspace.savedHistory, .phraseSearch)] {
+            workspace.changeSearchMode(mode)
+            let outline = saved.outline
+            let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarNode)?.reference != nil }!
+            let reference = (outline.item(atRow: row) as! SidebarNode).reference!
+            for attempt in 0..<3 {
+                if attempt == 1 {
+                    workspace.closeProjector()
+                    try await settle(workspace)
+                    precondition(workspace.projector.projectionOwner == nil)
+                } else if attempt == 2 {
+                    let other = workspace.verses.rows.first { $0.reference != reference }!.reference
+                    workspace.activateVerse(other)
+                    try await settle(workspace)
+                    precondition(workspace.projector.projectionOwner?.reference == other)
+                }
+                let revision = workspace.projector.revision
+                outline.scrollRowToVisible(row)
+                window.contentView?.layoutSubtreeIfNeeded()
+                click(outline, rect: outline.rect(ofRow: row), window: window)
+                try await settle(workspace)
+                precondition(workspace.navigation.navigation.reference == reference, "Saved activation must load its reference")
+                precondition(workspace.books.selectedNode?.book == reference.book,
+                             "Saved activation must reveal its book in the correct testament")
+                precondition(workspace.verses.selectedReference == reference, "Saved activation must select its verse row")
+                precondition(workspace.projector.projectionOwner?.reference == reference, "Saved activation must also project on this click")
+                precondition(workspace.projector.projectorViewData.title == reference.verseQuery.title)
+                precondition(workspace.projector.projectorViewData.primaryText == workspace.verses.rows.first { $0.reference == reference }!.primaryText)
+                precondition(workspace.projector.revision == revision + 1, "Each saved click must publish exactly once")
+            }
+            reviewLog("PASS \(outline.accessibilityLabel()!): first click projects, same-row click resumes and replaces projection")
+        }
+        precondition(workspace.history.entries == historyBefore, "Replaying saved references must not add history entries")
+        workspace.closeProjector()
+        try await settle(workspace)
+        workspace.changeSearchMode(.verseReference)
+    }
+    @MainActor static func checkHistoryVerseReveal(_ workspace: MainWorkspaceController, window: NSWindow, output: URL) async throws {
+        let origin = VerseReference(book: "Psalm", chapter: 117, verse: 2)!
+        let target = VerseReference(book: "Esther", chapter: 8, verse: 9)!
+        let historyBefore = workspace.history.entries
+        for (name, width, height, fontSize, primaryOnly) in [
+            ("history-esther-bilingual", 1200.0, 800.0, 17.0, false),
+            ("history-esther-compact", 950.0, 600.0, 20.0, false),
+            ("history-esther-primary", 1200.0, 800.0, 17.0, true)
+        ] {
+            window.setContentSize(NSSize(width: width, height: height))
+            workspace.defaults.set(fontSize, forKey: AppDefaultsKey.verseRowFontSize)
+            workspace.setSecondaryTranslation(primaryOnly ? nil : workspace.translations.secondary)
+            workspace.render()
+            try await settle(workspace)
+            // Repeat to cover a click on the already-selected History entry.
+            for _ in 0..<2 {
+                workspace.navigate(to: origin, focusVerses: false)
+                try await settle(workspace)
+                precondition(workspace.verses.rows.count == 2)
+                activateSaved(target, in: workspace.savedHistory, window: window)
+                try await settle(workspace)
+                precondition(workspace.verses.selectedReference == target)
+                let table = workspace.verses.table
+                let row = table.rect(ofRow: table.selectedRow)
+                let viewport = table.visibleRect
+                let frame = workspace.verses.scrollView
+                let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(name + ".png"))
+                if row.height <= viewport.height {
+                    precondition(abs(row.midY - viewport.midY) <= 1,
+                                 "History must center the measured verse: row=\(row), viewport=\(viewport)")
+                } else {
+                    precondition(abs(row.minY - viewport.minY) <= 1,
+                                 "A verse taller than the viewport must start visibly at the top: row=\(row), viewport=\(viewport)")
+                }
+            }
+            reviewLog("PASS \(name): Psalm 117:2 → History Esther 8:9, measured verse reveal and same-row reactivation")
+        }
+        precondition(workspace.history.entries == historyBefore)
+        workspace.setSecondaryTranslation(workspace.translations.secondary)
+        workspace.closeProjector()
+        try await settle(workspace)
+    }
+    @MainActor static func checkBookmarkRemoval(_ workspace: MainWorkspaceController, window: NSWindow) async throws {
+        let saved = workspace.savedBookmarks
+        let original = workspace.bookmarks.entries
+        let first = saved.nodes[0]
+        let second = saved.nodes[1]
+        workspace.navigate(to: VerseReference(book: "John", chapter: 3, verse: 16)!, project: true, focusVerses: false)
+        try await settle(workspace)
+        let referenceBefore = workspace.navigation.navigation.reference
+        let revisionBefore = workspace.projector.revision
+        let historyBefore = workspace.history.entries
+        for node in [second, first] {
+            saved.apply(saved.nodes, selectionID: first.id)
+            let row = saved.outline.row(forItem: saved.nodes.first { $0.id == node.id }!)
+            saved.outline.scrollRowToVisible(row)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let cell = saved.outline.view(atColumn: 0, row: row, makeIfNecessary: true) as! NSTableCellView
+            let button = cell.subviews.compactMap { $0 as? NSButton }.first!
+            click(button, rect: button.bounds, window: window)
+            try await settle(workspace)
+            precondition(workspace.bookmarks.entries == original.filter { $0.reference != node.reference },
+                         "Minus must remove only the clicked bookmark")
+            precondition(saved.selectedNode?.id == (node.id == first.id ? nil : first.id),
+                         "Removing a bookmark must not select another reference")
+            precondition(workspace.navigation.navigation.reference == referenceBefore && workspace.projector.revision == revisionBefore,
+                         "Removing selected or unselected bookmarks must not navigate or publish")
+            precondition(workspace.history.entries == historyBefore)
+            command("z", modifiers: .command, code: 6, window: window)
+            try await settle(workspace)
+            precondition(workspace.bookmarks.entries == original, "Command-Z must restore the removed bookmark")
+            precondition(workspace.projector.revision == revisionBefore, "Bookmark Undo must leave live output unchanged")
+        }
+        workspace.closeProjector()
+        try await settle(workspace)
+        reviewLog("PASS bookmark minus buttons: selected and unselected removal, stable navigation/output, Command-Z restoration")
+    }
+    @MainActor static func checkSavedPane(_ saved: NativeSidebarController, in column: NSView) -> CGFloat {
+        let frame = saved.view.convert(saved.view.bounds, to: column)
+        precondition(abs(frame.minX - column.bounds.minX) < 1 && abs(frame.width - column.bounds.width) < 1,
+                     "Saved references must fill the resized pane and start at its leading edge")
+        let outline = saved.outline
+        precondition(abs(outline.frame.width - saved.scrollView.contentSize.width) < 1,
+                     "Saved row selection must span the scrollable pane")
+        precondition(outline.bounds.height > saved.scrollView.contentSize.height,
+                     "Saved-reference fixtures must contain enough rows to exercise scrolling")
+        let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarNode)?.reference != nil }!
+        let node = outline.item(atRow: row) as! SidebarNode
+        saved.apply(saved.nodes, selectionID: node.id)
+        outline.scrollRowToVisible(outline.numberOfRows - 1)
+        outline.scrollRowToVisible(row)
+        saved.view.layoutSubtreeIfNeeded()
+        let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as! NSTableCellView
+        let text = cell.textField!
+        let textOrigin = text.convert(text.bounds, to: saved.view).minX
+        reviewLog("PASS \(outline.accessibilityLabel()!): full-width scrolling rows, text x=\(textOrigin)")
+        return textOrigin
+    }
+    @MainActor private static func checkDefaultOutputControls(_ workspace: MainWorkspaceController, window: NSWindow,
+                                                            output: URL, updateDriver: ReviewUpdateDriver) async throws {
+        let live = workspace.liveProjection, store = workspace.liveProjection.outputs
+        let audience = store.destinations[0].id, other = store.addNative()
+        var second = store.destination(other)!
+        second.name = "Confidence"; precondition(store.update(second) == nil)
+        let settings = SettingsWindowController(library: live.library, liveProjection: live)
+        defer { settings.close() }
+        let reference = VerseReference(book: "John", chapter: 3, verse: 16)!
+        workspace.navigate(to: reference, project: false)
+        try await settle(workspace)
+        func command(_ title: String) -> NSMenuItem { workspace.outputOptions.menu!.items.first { $0.title == title }! }
+        let original = store.profile(store.destination(audience)!.native!.profileID)!
+        let quick = command("Transparent background")
+        NSApp.sendAction(quick.action!, to: quick.target, from: quick)
+        precondition(store.profile(original.id) == original)
+        precondition(store.destination(audience)?.native?.profileID != original.id)
+        precondition(store.destination(other)?.native?.profileID == original.id)
+        precondition(live.projector.projection == nil && live.nativeOutputs.isEmpty)
+        let revision = live.projector.revision
+        let manager = settings.settings.outputs
+        _ = manager.view
+        settings.settings.selectedTabViewItemIndex = 0
+        settings.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true); settings.window!.makeKeyAndOrderFront(nil)
+        manager.selectDestination(other)
+        do { try await waitUntil { NSApp.isActive && settings.window!.isKeyWindow && manager.defaultButton.window === settings.window! } }
+        catch {
+            throw ReviewFailure(description: "Make Default fixture did not attach: active=\(NSApp.isActive), key=\(NSApp.keyWindow?.title ?? "none"), pane=\(settings.settings.selectedTabViewItemIndex), attached=\(manager.defaultButton.window === settings.window!), visible=\(!manager.defaultButton.isHiddenOrHasHiddenAncestor)")
+        }
+        settings.window!.contentView?.layoutSubtreeIfNeeded()
+        click(manager.defaultButton, rect: manager.defaultButton.bounds, window: settings.window!)
+        try await waitUntil { store.defaultDestination?.id == other }
+        precondition(store.defaultDestination?.enabled == false)
+        let restored = OutputConfigurationStore(defaults: workspace.defaults, displays: live.projectionDisplays)
+        precondition(restored.defaultDestination?.id == other)
+        settings.close(); window.makeKeyAndOrderFront(nil)
+        try await waitUntil { window.isKeyWindow }
+        let focusGuard = ReviewFocusGuard(window: window)
+        defer { focusGuard.stop() }
+        for (name, width, dark, disabled) in [("default-output-light", 1200.0, false, false),
+                                             ("default-output-disabled", 1200.0, false, true),
+                                             ("default-output-dark", 1200.0, true, false),
+                                             ("default-output-compact", 950.0, false, false),
+                                             ("default-output-long-name", 950.0, false, false),
+                                             ("default-output-update", 950.0, false, false)] {
+            let fieldEditor = workspace.search.field.currentEditor()
+            let showsUpdate = name == "default-output-update"
+            updateDriver.state.availableVersion = showsUpdate ? "4.2.0" : nil
+            var named = store.destination(audience)!
+            named.name = name == "default-output-long-name" || showsUpdate ? "The main audience output with a deliberately long descriptive name" : "Audience"
+            precondition(store.update(named) == nil)
+            store.setDefaultDestination(disabled ? other : audience)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.setContentSize(NSSize(width: width, height: 760))
+            workspace.render()
+            if fieldEditor == nil { workspace.focusSearch(nil) }
+            try await waitUntil { workspace.search.field.currentEditor() != nil }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            window.contentView?.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            try focusGuard.check()
+            guard workspace.outputOptions.window === window && !workspace.outputOptions.isHiddenOrHasHiddenAncestor,
+                  workspace.projectionOptions.window === window && !workspace.projectionOptions.isHiddenOrHasHiddenAncestor,
+                  workspace.viewOptions.window === window && !workspace.viewOptions.isHiddenOrHasHiddenAncestor,
+                  workspace.searchModeToolbarItem?.isVisible == true,
+                  workspace.search.field.window === window && workspace.search.field.frame.width > 150 else {
+                throw ReviewFailure(description: "Toolbar controls overflowed in \(name): mode=\(workspace.searchModeToolbarItem?.isVisible == true), view=\(workspace.viewOptions.window === window && !workspace.viewOptions.isHiddenOrHasHiddenAncestor), output=\(workspace.outputOptions.window === window), projection=\(workspace.projectionOptions.window === window), searchWidth=\(workspace.search.field.frame.width)")
+            }
+            if let fieldEditor, workspace.search.field.currentEditor() !== fieldEditor || window.firstResponder !== fieldEditor {
+                throw ReviewFailure(description: "Changing the default output or toolbar width interrupted search editing in \(name)")
+            }
+            if showsUpdate {
+                let button = window.toolbar!.items.first { $0.itemIdentifier == .workspaceUpdate }?.view
+                precondition(button?.window === window && button?.isHiddenOrHasHiddenAncestor == false,
+                             "The update reminder must remain available beside quick controls")
+            }
+            for title in ["Text alignment", "Verse size", "Projection monitor", "Transparent background"] {
+                precondition(command(title).isEnabled != disabled)
+            }
+            precondition(command("Manage Outputs…").isEnabled)
+            if disabled { precondition(command("Default output is disabled.").action != nil) }
+            let frame = window.contentView!.superview!
+            let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(name + ".png"))
+        }
+        precondition(live.projector.revision == revision && live.source == nil && live.nativeOutputs.isEmpty)
+        let editor = workspace.search.field.currentEditor()
+        updateDriver.state.availableVersion = nil
+        workspace.render()
+        try await waitUntil { !window.toolbar!.items.contains { $0.itemIdentifier == .workspaceUpdate } }
+        try focusGuard.check()
+        precondition(workspace.search.field.currentEditor() === editor && window.firstResponder === editor)
+        reviewLog("PASS default output: native Make Default selection, saved disabled target, isolated quick appearance, greyed menu actions, shared Projection menu, light/dark/compact toolbar and update reminder without interrupting search")
+        if CommandLine.arguments.contains("--inspect-default-output") {
+            store.setDefaultDestination(other); workspace.render()
+            reviewLog("INSPECT default-output toolbar and disabled controls. Close the passage window to finish.")
+            while window.isVisible { try await Task.sleep(nanoseconds: 100_000_000) }
+        }
+    }
+
+    @MainActor static func click(_ view: NSView, rect: NSRect, window: NSWindow) {
+        let location = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        let time = ProcessInfo.processInfo.systemUptime
+        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: time,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [], timestamp: time + 0.01,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+        NSApp.postEvent(up, atStart: true)
+        window.sendEvent(down)
+    }
+    @MainActor static func positionFixtureWindow(_ window: NSWindow) {
+        if CommandLine.arguments.contains("--onscreen") { window.center() }
+        else { window.setFrameOrigin(NSPoint(x: -10000, y: -10000)) }
+    }
+
+    @MainActor static func settle(_ workspace: MainWorkspaceController) async throws {
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            if !workspace.navigation.isLoading && !workspace.liveProjection.isProjecting { break }
+        }
+        workspace.render()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        workspace.view.layoutSubtreeIfNeeded()
+        try await waitUntil { !workspace.verses.isRevealingSelection }
+        workspace.view.layoutSubtreeIfNeeded()
+    }
+    @MainActor static func selectTestament(_ segment: Int, workspace: MainWorkspaceController, window: NSWindow) async throws {
+        let control = workspace.testamentControl
+        guard control.selectedSegment != segment else { return }
+        let width = control.bounds.width / 2
+        click(control, rect: NSRect(x: CGFloat(segment) * width, y: 0, width: width, height: control.bounds.height), window: window)
+        try await settle(workspace)
+        precondition(control.selectedSegment == segment, "One segment click must switch testaments")
+    }
+    @MainActor static func checkTestamentSwitch(_ workspace: MainWorkspaceController, window: NSWindow) async throws {
+        let control = workspace.testamentControl
+        let outline = workspace.books.outline
+        precondition(control.selectedSegment == 0 && outline.numberOfRows == 39)
+        precondition(workspace.books.nodes.first?.book == "Genesis" && workspace.books.nodes.last?.book == "Malachi")
+        let frame = control.convert(control.bounds, to: nil)
+        outline.scrollRowToVisible(38)
+        window.contentView?.layoutSubtreeIfNeeded()
+        precondition(workspace.books.scrollView.contentView.bounds.minY > 0, "Book fixture must exercise scrolling")
+        precondition(control.convert(control.bounds, to: nil) == frame, "Testament control must stay pinned while books scroll")
+
+        let john = VerseReference(book: "John", chapter: 3, verse: 16)!
+        workspace.navigate(to: john, project: true, focusVerses: false)
+        try await settle(workspace)
+        precondition(control.selectedSegment == 1 && outline.numberOfRows == 27)
+        precondition(workspace.books.nodes.first?.book == "Matthew" && workspace.books.nodes.last?.book == "Revelation")
+        precondition(workspace.books.selectedNode?.book == "John", "Reference navigation must reveal the correct testament")
+        let revision = workspace.projector.revision
+        let history = workspace.history.entries
+        try await selectTestament(0, workspace: workspace, window: window)
+        precondition(outline.numberOfRows == 39 && outline.selectedRow == -1)
+        precondition(outline.rows(in: outline.visibleRect).contains(0), "Switching to an unselected testament starts at its first book")
+        precondition(workspace.navigation.navigation.reference == john && workspace.browsedBook == "John")
+        precondition(workspace.projector.revision == revision && workspace.history.entries == history,
+                     "Filtering books must preserve the passage, live output, and history")
+        workspace.focusSearch(nil)
+        let responder = window.firstResponder
+        workspace.render()
+        precondition(control.selectedSegment == 0 && window.firstResponder === responder,
+                     "Snapshot refresh must preserve the chosen filter and keyboard focus")
+        try await selectTestament(1, workspace: workspace, window: window)
+        precondition(workspace.books.selectedNode?.book == "John")
+        workspace.focusSearch(nil)
+        let editor = window.firstResponder
+        workspace.navigate(to: VerseReference(book: "Psalm", chapter: 23, verse: 1)!, focusVerses: false)
+        try await settle(workspace)
+        precondition(control.selectedSegment == 0 && workspace.books.selectedNode?.book == "Psalm")
+        precondition(window.firstResponder === editor && workspace.projector.revision == revision,
+                     "Automatic testament reveal must not steal focus or change live output")
+        workspace.closeProjector()
+        try await settle(workspace)
+        reviewLog("PASS testament switch: pinned control, 39/27 books, silent filtering, automatic reference reveal, stable focus/output")
+    }
+    @MainActor static func checkNavigation(_ workspace: MainWorkspaceController, window: NSWindow) async throws {
+        let activate = workspace.chapters.onActivate
+        var chapterActivations = 0
+        workspace.chapters.onActivate = { reference in chapterActivations += 1; activate(reference) }
+        defer { workspace.chapters.onActivate = activate }
+        for (book, firstKey, code) in [("Exodus", "\u{F703}", UInt16(124)), ("Leviticus", "\u{F701}", 125),
+                                       ("John", "\u{F702}", 123), ("Psalm", "\u{F700}", 126),
+                                       ("Luke", "\r", 36), ("Romans", " ", 49)] {
+            try await selectTestament(["John", "Luke", "Romans"].contains(book) ? 1 : 0, workspace: workspace, window: window)
+            let bookRow = (0..<workspace.books.outline.numberOfRows).first {
+                (workspace.books.outline.item(atRow: $0) as? SidebarNode)?.book == book
+            }!
+            workspace.books.outline.scrollRowToVisible(bookRow)
+            window.contentView?.layoutSubtreeIfNeeded()
+            click(workspace.books.outline, rect: workspace.books.outline.rect(ofRow: bookRow), window: window)
+            precondition(workspace.browsedBook == book, "First book click must browse \(book)")
+            try await settle(workspace)
+            let navigationBeforeTab = workspace.navigation.navigation.reference
+            precondition(workspace.chapters.collection.selectionIndexPaths.isEmpty)
+            sendKey("\t", code: 48, window: window)
+            precondition(window.firstResponder === workspace.chapters.collection, "Tab from books must reach chapters")
+            try await settle(workspace)
+            precondition(workspace.navigation.navigation.reference == navigationBeforeTab,
+                         "Tab only moves focus; it must not load a chapter")
+            sendKey(firstKey, code: code, window: window)
+            try await settle(workspace)
+            precondition(workspace.navigation.navigation.reference == VerseReference(book: book, chapter: 1, verse: 1),
+                         "The first chapter key after book → Tab must select and load chapter 1")
+            precondition(workspace.chapters.collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)])
+            sendKey("\u{F703}", code: 124, window: window)
+            try await settle(workspace)
+            precondition(workspace.navigation.navigation.reference == VerseReference(book: book, chapter: 2, verse: 1),
+                         "Subsequent arrows use native spatial chapter navigation")
+            sendKey("\u{19}", code: 48, modifiers: .shift, window: window)
+            precondition(window.firstResponder === workspace.books.outline, "Shift-Tab returns from chapters to books")
+            sendKey("\t", code: 48, window: window)
+            precondition(window.firstResponder === workspace.chapters.collection)
+            let item = workspace.chapters.collection.item(at: IndexPath(item: 2, section: 0))!
+            let beforeClick = chapterActivations
+            click(item.view, rect: item.view.bounds, window: window)
+            try await settle(workspace)
+            let reference = VerseReference(book: book, chapter: 3, verse: 1)!
+            precondition(workspace.navigation.navigation.reference == reference, "First chapter click must navigate to \(book) 3")
+            precondition(workspace.chapters.selectedReference == reference)
+            precondition(chapterActivations == beforeClick + 1, "Each chapter click emits one navigation intent")
+            precondition((item.view as! NSButton).state == .on)
+            click(item.view, rect: item.view.bounds, window: window)
+            try await settle(workspace)
+            precondition(chapterActivations == beforeClick + 2, "An already-selected chapter also emits one intent")
+            precondition((item.view as! NSButton).state == .on, "Re-clicking the selected chapter must keep its highlight")
+            precondition(workspace.verses.rows.first?.reference == reference)
+            precondition(window.firstResponder === workspace.chapters.collection)
+            precondition(workspace.projector.projectionOwner == nil, "Browsing must not project")
+            let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125)!
+            window.sendEvent(down)
+            try await settle(workspace)
+            precondition(workspace.navigation.navigation.reference == VerseReference(book: book, chapter: 3 + workspace.chapters.columnCount, verse: 1), "Down arrow moves to the chapter beneath it")
+            reviewLog("PASS \(book): book → Tab → chapter arrows, Shift-Tab return, chapter 3 on the first click")
+        }
+        window.makeFirstResponder(workspace.verses.table)
+        sendKey("\t", code: 48, window: window)
+        precondition(workspace.search.field.currentEditor() === window.firstResponder,
+                     "Tab must leave the verse table and reach the toolbar search")
+        sendKey("\u{19}", code: 48, modifiers: .shift, window: window)
+        precondition(window.firstResponder === workspace.verses.table, "Shift-Tab from search returns to verses")
+        sendKey("\u{19}", code: 48, modifiers: .shift, window: window)
+        precondition(window.firstResponder !== workspace.verses.table, "Shift-Tab must also leave the verse table")
+        precondition(NSApp.sendAction(#selector(MainWorkspaceController.focusSearch(_:)), to: nil, from: nil))
+        precondition(workspace.search.field.currentEditor() != nil, "Search command must reach the toolbar editor")
+        precondition(NSApp.sendAction(#selector(MainWorkspaceController.focusSearch(_:)), to: nil, from: nil), "Search command must also work while editing in the toolbar")
+        reviewLog("PASS native chapter grid arrows and toolbar search responder command")
+    }
+
+}
+
+@MainActor
+private final class ReviewSliderAction: NSObject {
+    private let action: (NSSlider) -> Void
+    init(_ action: @escaping (NSSlider) -> Void) { self.action = action }
+    @objc func changed(_ sender: NSSlider) { action(sender) }
+}
+
+private actor ReviewImportGate {
+    private var pending: CheckedContinuation<URL, Error>?
+    private(set) var isReplacing = false
+    var waiting: Bool { pending != nil }
+    func run(_ url: URL, replace: Bool) async throws -> URL {
+        precondition(pending == nil)
+        isReplacing = replace
+        return try await withCheckedThrowingContinuation { pending = $0 }
+    }
+    func finish(_ result: Result<URL, Error>) {
+        let continuation = pending
+        pending = nil
+        continuation?.resume(with: result)
+    }
+}
+
+/// Deliberately returns pending work after Escape so the native responder check
+/// verifies cancellation guards rather than a cooperative database implementation.
+private actor ReviewBibleGate: BibleReading {
+    private var readFailure = false
+    private var suspendChapters = false
+    private var suspendLookups = false
+    private var suspendSearches = false
+    private var chapterContinuation: CheckedContinuation<Void, Never>?
+    private var lookupContinuation: CheckedContinuation<Void, Never>?
+    private var searchContinuation: CheckedContinuation<Void, Never>?
+    var hasChapter: Bool { chapterContinuation != nil }
+    var hasLookup: Bool { lookupContinuation != nil }
+    var hasSearch: Bool { searchContinuation != nil }
+    func setReadFailure(_ value: Bool) { readFailure = value }
+    func suspend(chapters: Bool, lookups: Bool, searches: Bool = false) {
+        suspendChapters = chapters; suspendLookups = lookups; suspendSearches = searches
+    }
+    func release() {
+        chapterContinuation?.resume(); chapterContinuation = nil
+        lookupContinuation?.resume(); lookupContinuation = nil
+        searchContinuation?.resume(); searchContinuation = nil
+    }
+    func chapter(_ reference: VerseReference) async throws -> [AVerse] {
+        if suspendChapters { await withCheckedContinuation { chapterContinuation = $0 } }
+        if readFailure { throw CocoaError(.fileReadCorruptFile) }
+        return (1...30).map { AVerse(reference: VerseReference(book: reference.book, chapter: reference.chapter, verse: $0)!, verse: "Hope and faith") }
+    }
+    func verses(_ references: [VerseReference]) async throws -> [AVerse] {
+        if suspendLookups { await withCheckedContinuation { lookupContinuation = $0 } }
+        if readFailure { throw CocoaError(.fileReadCorruptFile) }
+        return references.map { AVerse(reference: $0, verse: "Hope and faith") }
+    }
+    func search(_ request: TextSearchRequest, after: VerseCoordinate?, limit: Int) async throws -> [AVerse] {
+        if suspendSearches { await withCheckedContinuation { searchContinuation = $0 } }
+        if readFailure { throw CocoaError(.fileReadCorruptFile) }
+        return (1...3).map { AVerse(reference: VerseReference(book: "John", chapter: 3, verse: $0)!, verse: "Hope and faith") }
+    }
+}

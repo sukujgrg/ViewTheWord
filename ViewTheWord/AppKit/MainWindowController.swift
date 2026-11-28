@@ -65,9 +65,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(undo(_:)) { menuItem.title = bookmarkUndo.undoMenuItemTitle; return bookmarkUndo.canUndo }
         if menuItem.action == #selector(redo(_:)) { menuItem.title = bookmarkUndo.redoMenuItemTitle; return bookmarkUndo.canRedo }
-        if menuItem.action == #selector(showPreview(_:)) { return workspace.windowOpened || workspace.liveProjection.hasNativeWindows }
+        if menuItem.action == #selector(showPreview(_:)) { return workspace.windowOpened || workspace.liveProjection.hasOpenOutputs }
         if menuItem.action == #selector(toggleBlank(_:)) { return workspace.windowOpened }
-        if menuItem.action == #selector(stopProjection(_:)) { return workspace.windowOpened || workspace.liveProjection.isProjecting || workspace.liveProjection.hasNativeWindows }
+        if menuItem.action == #selector(stopProjection(_:)) { return workspace.windowOpened || workspace.liveProjection.isProjecting || workspace.liveProjection.hasOpenOutputs }
         if menuItem.action == #selector(moveTabLeft(_:)) { return window?.tabGroup?.windows.first !== window }
         if menuItem.action == #selector(moveTabRight(_:)) { return window?.tabGroup?.windows.last !== window }
         return true
@@ -145,6 +145,10 @@ final class PassageTabsController {
         for controller in windows { controller.workspace.shutdown() }
         liveProjection.shutdown()
     }
+    func shutdownForTermination() async {
+        for controller in windows { controller.workspace.shutdown() }
+        await liveProjection.shutdownForTermination()
+    }
 }
 
 @MainActor
@@ -154,6 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: SettingsWindowController?
     private var helpWindow: NSWindowController?
     private var subscriptions = Set<AnyCancellable>()
+    private enum TerminationState { case idle, shuttingDown, ready }
+    private var terminationState = TerminationState.idle
 
     override init() {
         #if SWIFT_PACKAGE || VTW_REVIEW
@@ -192,7 +198,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         passages.selected?.workspace.showPreview(sender)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showMainWindow(); return true }
-    func applicationWillTerminate(_ notification: Notification) { passages.shutdown() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        switch terminationState {
+        case .ready: return .terminateNow
+        case .shuttingDown: return .terminateLater
+        case .idle:
+            terminationState = .shuttingDown
+            // Each helper's stopAndWait() enforces its own 2-second SIGKILL
+            // deadline, keeping termination time-bounded off the main run loop.
+            Task { @MainActor in
+                await self.passages.shutdownForTermination()
+                self.terminationState = .ready
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        // Fallback if termination bypassed applicationShouldTerminate.
+        if terminationState != .ready { passages.shutdown() }
+    }
     func application(_ application: NSApplication, open urls: [URL]) {
         showMainWindow()
         for url in urls { BibleLibrary.shared.importFile(url, presenter: .main) }

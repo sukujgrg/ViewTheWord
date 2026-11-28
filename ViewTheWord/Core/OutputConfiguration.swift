@@ -1,117 +1,6 @@
 import AppKit
 import Combine
 
-struct OutputColor: Codable, Equatable, Sendable {
-    var red: Double
-    var green: Double
-    var blue: Double
-    var alpha: Double = 1
-    static let white = Self(red: 1, green: 1, blue: 1)
-    static let black = Self(red: 0, green: 0, blue: 0)
-    static let reference = Self(red: 0.1, green: 0.48, blue: 1)
-    static let names = Self(red: 0.18, green: 0.7, blue: 0.75)
-    static let chromaGreen = Self(red: 0, green: 1, blue: 0)
-    var isValid: Bool { [red, green, blue, alpha].allSatisfy { $0.isFinite && (0...1).contains($0) } }
-    var nsColor: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha) }
-    init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
-        self.red = red; self.green = green; self.blue = blue; self.alpha = alpha
-    }
-    init(_ color: NSColor) {
-        let rgb = color.usingColorSpace(.sRGB) ?? .white
-        self.init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: rgb.alphaComponent)
-    }
-}
-
-enum OutputFontFamily: String, Codable, CaseIterable, Sendable { case system, serif, rounded, monospaced }
-enum OutputFontWeight: String, Codable, CaseIterable, Sendable { case regular, medium, bold, heavy }
-enum OutputTranslationLayout: String, Codable, CaseIterable, Sendable { case horizontal, vertical }
-enum OutputPlacement: String, Codable, CaseIterable, Sendable { case fullFrame, lowerThird }
-enum OutputStandby: String, Codable, CaseIterable, Sendable { case hidden, clock }
-
-struct OutputTypography: Codable, Equatable, Sendable {
-    var size: Double
-    var family: OutputFontFamily = .system
-    var weight: OutputFontWeight = .heavy
-    var isValid: Bool { size.isFinite && (1...200).contains(size) }
-    var nsWeight: NSFont.Weight {
-        switch weight { case .regular: .regular; case .medium: .medium; case .bold: .bold; case .heavy: .heavy }
-    }
-    func font(size: CGFloat? = nil) -> NSFont {
-        let size = size ?? self.size
-        if family == .monospaced { return .monospacedSystemFont(ofSize: size, weight: nsWeight) }
-        let base = NSFont.systemFont(ofSize: size, weight: nsWeight)
-        let design: NSFontDescriptor.SystemDesign = family == .serif ? .serif : family == .rounded ? .rounded : .default
-        return base.fontDescriptor.withDesign(design).flatMap { NSFont(descriptor: $0, size: size) } ?? base
-    }
-}
-
-/// Appearance only. Bible selection and fetching belong to the passage workflow.
-struct NativeOutputProfile: Codable, Equatable, Identifiable, Sendable {
-    var id: UUID
-    var name: String
-    var verse = OutputTypography(size: AppDefaults.verseFontSize)
-    var reference = OutputTypography(size: AppDefaults.referenceFontSize, weight: .bold)
-    var translationNames = OutputTypography(size: AppDefaults.referenceFontSize, weight: .bold)
-    var primaryColor = OutputColor.white
-    var secondaryColor = OutputColor.white
-    var referenceColor = OutputColor.reference
-    var translationNamesColor = OutputColor.names
-    var background = OutputColor.black
-    var transparent = false
-    var padding = AppDefaults.projectorPadding
-    var alignment = ProjectorTextAlignmentMode.center
-    var readingDirection = ProjectorReadingDirectionMode.auto
-    var translationLayout = OutputTranslationLayout.horizontal
-    var placement = OutputPlacement.fullFrame
-    var showPrimary = true
-    var showSecondary = true
-    var showReference = true
-    var showTranslationNames = true
-    // Standby clocks are available to every native profile. Confidence opts in by default.
-    var standby = OutputStandby.hidden
-
-    static let audienceID = UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!
-    static let confidenceID = UUID(uuidString: "A0000000-0000-0000-0000-000000000002")!
-    static let lowerThirdID = UUID(uuidString: "A0000000-0000-0000-0000-000000000003")!
-    static var audience: Self { Self(id: audienceID, name: "Audience") }
-    static var confidence: Self {
-        var profile = Self(id: confidenceID, name: "Confidence")
-        profile.translationLayout = .vertical; profile.standby = .clock
-        return profile
-    }
-    static var lowerThird: Self {
-        var profile = Self(id: lowerThirdID, name: "Lower Third")
-        profile.verse.size = 48; profile.reference.size = 28; profile.translationNames.size = 22
-        profile.background = .chromaGreen; profile.placement = .lowerThird
-        profile.alignment = .left; profile.showSecondary = false
-        return profile
-    }
-    var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80 &&
-        verse.isValid && reference.isValid && translationNames.isValid &&
-        [primaryColor, secondaryColor, referenceColor, translationNamesColor, background].allSatisfy(\.isValid) &&
-        padding.isFinite && (0...200).contains(padding)
-    }
-    /// Used by both output and preview. Missing secondary consumes no layout space.
-    func components(in data: ProjectorViewData) -> OutputScriptureComponents {
-        let secondary = data.secondaryText.flatMap { text in
-            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == "\u{200c}" ? nil : text
-        }
-        return OutputScriptureComponents(primary: showPrimary ? data.primaryText : nil,
-            secondary: showSecondary ? secondary : nil, reference: showReference ? data.title : nil,
-            primaryName: showTranslationNames && showPrimary ? data.primaryTranslationName : nil,
-            secondaryName: showTranslationNames && showSecondary && secondary != nil ? data.secondaryTranslationName : nil)
-    }
-}
-
-struct OutputScriptureComponents: Equatable {
-    let primary: String?
-    let secondary: String?
-    let reference: String?
-    let primaryName: String?
-    let secondaryName: String?
-}
-
 struct NativeOutputAssignment: Codable, Equatable, Sendable {
     var monitor: ProjectionMonitorTarget?
     var profileID: UUID
@@ -120,20 +9,31 @@ struct NativeOutputAssignment: Codable, Equatable, Sendable {
 }
 enum OutputAssignment: Equatable, Sendable {
     case native(NativeOutputAssignment)
+    case ndi(NetworkOutputAssignment)
+    case omt(NetworkOutputAssignment)
 
-    /// Keep the keyed `{"native":…}` wire format even with one case, so older
-    /// documents and FlexibleDestination migration stay compatible.
-    private enum CodingKeys: String, CodingKey { case native }
+    private enum CodingKeys: String, CodingKey { case native, ndi, omt }
 }
 extension OutputAssignment: Codable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self = .native(try values.decode(NativeOutputAssignment.self, forKey: .native))
+        if values.contains(.native) {
+            self = .native(try values.decode(NativeOutputAssignment.self, forKey: .native))
+        } else if values.contains(.ndi) {
+            self = .ndi(try values.decode(NetworkOutputAssignment.self, forKey: .ndi))
+        } else if values.contains(.omt) {
+            self = .omt(try values.decode(NetworkOutputAssignment.self, forKey: .omt))
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .native, in: values, debugDescription: "Missing output assignment.")
+        }
     }
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        guard case .native(let assignment) = self else { return }
-        try values.encode(assignment, forKey: .native)
+        switch self {
+        case .native(let assignment): try values.encode(assignment, forKey: .native)
+        case .ndi(let assignment): try values.encode(assignment, forKey: .ndi)
+        case .omt(let assignment): try values.encode(assignment, forKey: .omt)
+        }
     }
 }
 struct OutputDestination: Codable, Equatable, Identifiable, Sendable {
@@ -142,6 +42,26 @@ struct OutputDestination: Codable, Equatable, Identifiable, Sendable {
     var enabled: Bool
     var assignment: OutputAssignment
     var native: NativeOutputAssignment? { if case .native(let value) = assignment { value } else { nil } }
+    var network: NetworkOutputAssignment? {
+        switch assignment {
+        case .ndi(let value), .omt(let value): value
+        case .native: nil
+        }
+    }
+    var networkTechnology: NetworkOutputTechnology? {
+        switch assignment {
+        case .ndi: .ndi
+        case .omt: .omt
+        case .native: nil
+        }
+    }
+    var isNetworkDestination: Bool { networkTechnology != nil }
+    var profileID: UUID? {
+        switch assignment {
+        case .native(let value): value.profileID
+        case .ndi(let value), .omt(let value): value.profileID
+        }
+    }
 }
 struct OutputConfiguration: Codable, Equatable {
     var version = 1
@@ -178,21 +98,27 @@ struct OutputConfiguration: Codable, Equatable {
         try values.encode(defaultDestinationID, forKey: .defaultDestinationID)
     }
     var isValid: Bool {
-        version == 1 && !profiles.isEmpty && profiles.allSatisfy(\.isValid) &&
-        (defaultDestinationID == nil || destinations.contains { $0.id == defaultDestinationID }) &&
-        Set(profiles.map(\.id)).count == profiles.count && Set(destinations.map(\.id)).count == destinations.count &&
-        destinations.allSatisfy { destination in
-            guard !destination.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, destination.name.count <= 80 else { return false }
-            guard case .native(let value) = destination.assignment else { return false }
-            return profiles.contains { $0.id == value.profileID }
+        let network = destinations.compactMap(\.network)
+        guard version == 1, !profiles.isEmpty, profiles.allSatisfy(\.isValid),
+              network.allSatisfy({ $0.settings.isValid }),
+              Set(network.map(\.settings.sourceID)).count == network.count,
+              (defaultDestinationID == nil || destinations.contains { $0.id == defaultDestinationID }),
+              Set(profiles.map(\.id)).count == profiles.count,
+              Set(destinations.map(\.id)).count == destinations.count,
+              destinations.count <= 16 else { return false }
+        return destinations.allSatisfy { destination in
+            guard !destination.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  destination.name.count <= 80,
+                  let profileID = destination.profileID else { return false }
+            return profiles.contains { $0.id == profileID }
         }
     }
 
-    /// Decodes native rows; former `altView` assignments become `nil` without failing the document.
+    /// Decodes native/NDI/OMT rows; former `altView` assignments become `nil` without failing the document.
     private struct FlexibleDestination: Decodable {
         let destination: OutputDestination?
         private enum CodingKeys: String, CodingKey { case id, name, enabled, assignment }
-        private enum AssignmentKeys: String, CodingKey { case native, altView }
+        private enum AssignmentKeys: String, CodingKey { case native, ndi, omt, altView }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             let id = try values.decode(UUID.self, forKey: .id)
@@ -204,11 +130,21 @@ struct OutputConfiguration: Codable, Equatable {
                 destination = OutputDestination(id: id, name: name, enabled: enabled, assignment: .native(native))
                 return
             }
+            if assignment.contains(.ndi) {
+                let network = try assignment.decode(NetworkOutputAssignment.self, forKey: .ndi)
+                destination = OutputDestination(id: id, name: name, enabled: enabled, assignment: .ndi(network))
+                return
+            }
+            if assignment.contains(.omt) {
+                let network = try assignment.decode(NetworkOutputAssignment.self, forKey: .omt)
+                destination = OutputDestination(id: id, name: name, enabled: enabled, assignment: .omt(network))
+                return
+            }
             if assignment.contains(.altView) {
                 destination = nil
                 return
             }
-            throw DecodingError.dataCorruptedError(forKey: .assignment, in: values, debugDescription: "Missing native assignment.")
+            throw DecodingError.dataCorruptedError(forKey: .assignment, in: values, debugDescription: "Missing output assignment.")
         }
     }
 }
@@ -238,8 +174,8 @@ final class OutputConfigurationStore: ObservableObject {
                     // Persist the native-only document and explain the removal once.
                     save()
                     removedRemoteOutputsNotice = saved.destinations.isEmpty
-                        ? "Former AltView outputs were removed. Add a native monitor output to continue."
-                        : "Former AltView outputs were removed. Native outputs and profiles were kept."
+                        ? "Former AltView outputs were removed. Add an output to continue."
+                        : "Former AltView outputs were removed. Remaining outputs and profiles were kept."
                 }
             } else {
                 unreadableValue = defaults.object(forKey: AppDefaultsKey.outputConfiguration)
@@ -308,12 +244,43 @@ final class OutputConfigurationStore: ObservableObject {
         configuration = next; save(); return nil
     }
     @discardableResult func addNative() -> UUID {
-        let output = OutputDestination(name: "Native Output", enabled: false, assignment: .native(.init(monitor: nil, profileID: profiles.first(where: { $0.id == NativeOutputProfile.audienceID })?.id ?? profiles[0].id)))
-        if canEdit {
+        let output = OutputDestination(name: unusedName(prefix: "Native Output"), enabled: false,
+                                       assignment: .native(.init(monitor: nil, profileID: defaultProfileID)))
+        return append(output)
+    }
+    @discardableResult func addNetwork(_ technology: NetworkOutputTechnology) -> UUID {
+        let settings = NetworkOutputSettings(sourceName: unusedSourceName(for: technology))
+        let assignment = NetworkOutputAssignment(settings: settings, profileID: defaultProfileID)
+        let output = OutputDestination(name: unusedName(prefix: "\(technology.title) Output"), enabled: false,
+                                       assignment: technology == .ndi ? .ndi(assignment) : .omt(assignment))
+        return append(output)
+    }
+    private var defaultProfileID: UUID {
+        profiles.first(where: { $0.id == NativeOutputProfile.audienceID })?.id ?? profiles[0].id
+    }
+    private func append(_ output: OutputDestination) -> UUID {
+        if canEdit, configuration.destinations.count < 16 {
             configuration.destinations.append(output); save()
             dismissRemovedRemoteOutputsNotice()
         }
         return output.id
+    }
+    private func unusedName(prefix: String) -> String {
+        let used = Set(destinations.map(\.name))
+        guard used.contains(prefix) else { return prefix }
+        var index = 2
+        while used.contains("\(prefix) \(index)") { index += 1 }
+        return "\(prefix) \(index)"
+    }
+    private func unusedSourceName(for technology: NetworkOutputTechnology) -> String {
+        // NDI and OMT discover separately; the same display name may exist on both.
+        let used = Set(destinations.filter { $0.networkTechnology == technology }
+            .compactMap(\.network).map(\.settings.normalizedName))
+        let base = "ViewTheWord"
+        guard used.contains(base.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))) else { return base }
+        var index = 2
+        while used.contains("\(base) \(index)".folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))) { index += 1 }
+        return "\(base) \(index)"
     }
     func dismissRemovedRemoteOutputsNotice() { removedRemoteOutputsNotice = nil }
     func remove(_ id: UUID) {
@@ -333,22 +300,56 @@ final class OutputConfigurationStore: ObservableObject {
     @discardableResult func editDefaultProfile(destinationID: UUID, _ edit: (inout NativeOutputProfile) -> Void) -> String? {
         guard canEdit else { return recoveryNotice }
         guard let output = defaultDestination, output.id == destinationID, output.enabled,
-              var assignment = output.native, let original = profile(assignment.profileID) else { return "Default output is unavailable." }
+              let profileID = output.profileID, let original = profile(profileID) else { return "Default output is unavailable." }
         var edited = original
         edit(&edited)
         guard edited != original else { return nil }
         guard edited.isValid, edited.id == original.id else { return "Use valid appearance settings." }
         var next = configuration
         guard let index = next.destinations.firstIndex(where: { $0.id == output.id }) else { return "Output no longer exists." }
-        let shared = destinations.contains { $0.id != output.id && $0.native?.profileID == original.id }
-        if assignment.quickEditProfileID != original.id || shared {
-            edited.id = UUID(); edited.name = String(output.name.prefix(70)) + " Custom"
-            next.profiles.append(edited)
-            assignment.profileID = edited.id; assignment.quickEditProfileID = edited.id
-        } else if let index = next.profiles.firstIndex(where: { $0.id == original.id }) {
-            next.profiles[index] = edited
+        let shared = destinations.contains { $0.id != output.id && $0.profileID == original.id }
+        func applyQuickEdit<Assignment>(_ assignment: inout Assignment, profileID: WritableKeyPath<Assignment, UUID>,
+                                        quickEditProfileID: WritableKeyPath<Assignment, UUID?>) {
+            if assignment[keyPath: quickEditProfileID] != original.id || shared {
+                edited.id = UUID(); edited.name = String(output.name.prefix(70)) + " Custom"
+                next.profiles.append(edited)
+                assignment[keyPath: profileID] = edited.id
+                assignment[keyPath: quickEditProfileID] = edited.id
+            } else if let profileIndex = next.profiles.firstIndex(where: { $0.id == original.id }) {
+                next.profiles[profileIndex] = edited
+            }
         }
-        next.destinations[index].assignment = .native(assignment)
+        switch output.assignment {
+        case .native(var assignment):
+            applyQuickEdit(&assignment, profileID: \.profileID, quickEditProfileID: \.quickEditProfileID)
+            next.destinations[index].assignment = .native(assignment)
+        case .ndi(var assignment):
+            applyQuickEdit(&assignment, profileID: \.profileID, quickEditProfileID: \.quickEditProfileID)
+            next.destinations[index].assignment = .ndi(assignment)
+        case .omt(var assignment):
+            applyQuickEdit(&assignment, profileID: \.profileID, quickEditProfileID: \.quickEditProfileID)
+            next.destinations[index].assignment = .omt(assignment)
+        }
+        configuration = next; save(); return nil
+    }
+    @discardableResult func editNetworkDestination(_ id: UUID, _ edit: (inout NetworkOutputAssignment) -> Void) -> String? {
+        guard canEdit else { return recoveryNotice }
+        guard let output = destination(id), var assignment = output.network else { return "Output no longer exists." }
+        let previous = assignment
+        edit(&assignment)
+        guard assignment != previous else { return nil }
+        guard assignment.settings.isValid else { return "Use a valid source name up to 120 characters." }
+        if destinations.contains(where: {
+            $0.id != id && $0.networkTechnology == output.networkTechnology
+                && $0.network?.settings.sourceID != assignment.settings.sourceID
+                && $0.network?.settings.normalizedName == assignment.settings.normalizedName
+        }) {
+            return "Another \(output.networkTechnology?.title ?? "network") output already uses this source name."
+        }
+        var next = configuration
+        guard let index = next.destinations.firstIndex(where: { $0.id == id }) else { return "Output no longer exists." }
+        next.destinations[index].assignment = output.networkTechnology == .omt ? .omt(assignment) : .ndi(assignment)
+        guard next.isValid else { return "Use a name up to 80 characters and a valid assignment." }
         configuration = next; save(); return nil
     }
     @discardableResult func updateProfile(_ profile: NativeOutputProfile) -> String? {

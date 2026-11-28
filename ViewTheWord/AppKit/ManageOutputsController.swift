@@ -17,13 +17,19 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let validationLabel = NSTextField(wrappingLabelWithString: "")
     private let detailHost = NSView()
-    let addOutputButton: NSButton
+    let addOutputMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    let addNativeItem = NSMenuItem(title: "Native Monitor Output", action: nil, keyEquivalent: "")
+    let addNDIItem = NSMenuItem(title: "NDI Output", action: nil, keyEquivalent: "")
+    let addOMTItem = NSMenuItem(title: "OMT Output", action: nil, keyEquivalent: "")
     let removeOutputButton = NSButton(image: NSImage(named: NSImage.removeTemplateName)!, target: nil, action: nil)
     private let outputActions = NSStackView()
     let addProfileButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
     private let profileActions = NSStackView()
     private var isReloadingTable = false
     private var formIssue: String?
+    private var networkEditor: NetworkOutputSettingsEditor?
+    private let networkBody = NSStackView()
+    private var networkBodyBuilt = false
     private struct MonitorEntry: Equatable {
         var title: String
         var target: ProjectionMonitorTarget?
@@ -37,13 +43,13 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     private let identifyButton = NSButton(title: "Identify", target: nil, action: nil)
     private let monitorNameButton = NSButton(title: "Name Monitor…", target: nil, action: nil)
     private var selectedID: UUID?
-    private enum DetailKey: Equatable { case native(UUID), profile(UUID), empty, recovery(String) }
+    private enum DetailKey: Equatable { case native(UUID), network(UUID), profile(UUID), empty, recovery(String) }
     private var detailKey: DetailKey?
     private var selectedDetailKey: DetailKey {
         if let notice = live.outputs.recoveryNotice { return .recovery(notice) }
         guard let selectedID else { return .empty }
         if profilesMode { return .profile(selectedID) }
-        return .native(selectedID)
+        return live.outputs.destination(selectedID)?.isNetworkDestination == true ? .network(selectedID) : .native(selectedID)
     }
     private struct NameEdit { let destinationID: UUID; var text: String }
     private var nameEdit: NameEdit?
@@ -80,9 +86,17 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
 
     init(live: LiveProjectionController) {
         self.live = live
-        addOutputButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
-        addOutputButton.target = self; addOutputButton.action = #selector(addNativeOutput(_:))
+        addNativeItem.target = self; addNativeItem.action = #selector(addNativeOutput(_:))
+        addNDIItem.target = self; addNDIItem.action = #selector(addNDIOutput(_:))
+        addOMTItem.target = self; addOMTItem.action = #selector(addOMTOutput(_:))
+        let menu = NSMenu(); menu.autoenablesItems = false
+        let glyph = NSMenuItem(title: "+", action: nil, keyEquivalent: "")
+        glyph.image = NSImage(named: NSImage.addTemplateName)
+        menu.addItem(glyph); menu.addItem(addNativeItem); menu.addItem(addNDIItem); menu.addItem(addOMTItem)
+        addOutputMenu.menu = menu; addOutputMenu.imagePosition = .imageOnly
+        addOutputMenu.setAccessibilityLabel("Add output")
+        addOutputMenu.toolTip = "Add a native, NDI, or OMT output."
         for publisher in [live.outputs.objectWillChange, live.objectWillChange, displays.objectWillChange] {
             publisher.sink { [weak self] _ in self?.scheduleReload() }.store(in: &subscriptions)
         }
@@ -99,16 +113,15 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         table.setAccessibilityLabel("Outputs and profiles")
         let list = NSScrollView(); list.hasVerticalScroller = true; list.documentView = table
         list.borderType = .bezelBorder; list.focusRingType = .none
-        addOutputButton.setAccessibilityLabel("Add output"); addOutputButton.toolTip = "Add a native monitor output."
         removeOutputButton.target = self; removeOutputButton.action = #selector(removeOutput(_:))
         removeOutputButton.setAccessibilityLabel("Remove output"); removeOutputButton.toolTip = "Remove the selected output."
         defaultButton.target = self; defaultButton.action = #selector(makeDefault(_:))
-        for button in [addOutputButton, removeOutputButton, defaultButton, addProfileButton] {
+        for button in [addOutputMenu, removeOutputButton, defaultButton, addProfileButton] {
             button.bezelStyle = .rounded; button.controlSize = .small
             button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        let creationActions = horizontalStack([addOutputButton, removeOutputButton], spacing: 4)
+        let creationActions = horizontalStack([addOutputMenu, removeOutputButton], spacing: 4)
         for item in [creationActions, NSView(), defaultButton] { outputActions.addArrangedSubview(item) }
         outputActions.orientation = .horizontal; outputActions.alignment = .centerY; outputActions.spacing = 8
         addProfileButton.target = self; addProfileButton.action = #selector(addProfile(_:))
@@ -176,7 +189,11 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         guard isViewLoaded, updatesEnabled else { return }
         if selectedID == nil || !identifiers.contains(selectedID!) { endNameEditing(); formIssue = nil; selectedID = identifiers.first }
         let rows = profilesMode ? live.outputs.profiles.map { ListRow(id: $0.id, title: $0.name, subtitle: "Reusable appearance") }
-            : live.outputs.destinations.map { ListRow(id: $0.id, title: $0.name, subtitle: "Native" + ($0.enabled ? " · Enabled" : " · Disabled"), isDefault: $0.id == live.outputs.configuration.defaultDestinationID) }
+            : live.outputs.destinations.map {
+                let kind = $0.networkTechnology?.title ?? "Native"
+                return ListRow(id: $0.id, title: $0.name, subtitle: kind + ($0.enabled ? " · Enabled" : " · Disabled"),
+                               isDefault: $0.id == live.outputs.configuration.defaultDestinationID)
+            }
         isReloadingTable = true
         if rows != listRows || listSection != section.selectedSegment {
             listRows = rows; listSection = section.selectedSegment; table.reloadData()
@@ -190,7 +207,11 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         }
         if profileActions.isHidden != !profilesMode { profileActions.isHidden = !profilesMode }
         addProfileButton.isEnabled = profilesMode && selectedID != nil && live.outputs.canEdit
-        addOutputButton.isEnabled = !profilesMode && live.outputs.canEdit
+        let canAdd = !profilesMode && live.outputs.canEdit && live.outputs.destinations.count < 16
+        addOutputMenu.isEnabled = canAdd
+        addNativeItem.isEnabled = canAdd
+        addNDIItem.isEnabled = canAdd
+        addOMTItem.isEnabled = canAdd
         removeOutputButton.isEnabled = editedDestination != nil && live.outputs.canEdit
         let isDefault = editedDestination?.id == live.outputs.configuration.defaultDestinationID && editedDestination != nil
         let defaultTitle = isDefault ? "Default" : "Make Default"
@@ -223,10 +244,11 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
     func selectProfile(_ id: UUID) { section.selectedSegment = 1; select(id) }
     private func select(_ id: UUID) { endNameEditing(); formIssue = nil; selectedID = id; reload() }
     private func endNameEditing() {
-        if nameField.currentEditor() != nil || profileEditor?.nameField.currentEditor() != nil {
+        if nameField.currentEditor() != nil || profileEditor?.nameField.currentEditor() != nil || networkEditor?.sourceName.currentEditor() != nil {
             view.window?.makeFirstResponder(nil)
         }
         profileEditor?.finishNameEditing()
+        networkEditor?.finishSourceNameEditing()
         if nameEdit != nil { controlTextDidEndEditing(.init(name: NSControl.textDidEndEditingNotification, object: nameField)) }
     }
     private func showDetail(_ content: NSView, controller: NSViewController? = nil) {
@@ -281,16 +303,38 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
             editor.represent(id)
             showDetail(editor.view, controller: editor); return
         }
-        guard live.outputs.destination(id) != nil else { return }
+        guard let destination = live.outputs.destination(id) else { return }
         if destinationForm == nil { destinationForm = makeDestinationForm() }
-        if destinationHeading.stringValue != "Native output" { destinationHeading.stringValue = "Native output" }
+        let heading = destination.networkTechnology.map { $0.title + " output" } ?? "Native output"
+        if destinationHeading.stringValue != heading { destinationHeading.stringValue = heading }
         if !nativeBodyBuilt { buildNativeBody(); nativeBodyBuilt = true }
+        if !networkBodyBuilt { buildNetworkBody(); networkBodyBuilt = true }
+        nativeBody.isHidden = destination.isNetworkDestination
+        networkBody.isHidden = !destination.isNetworkDestination
+        if destination.isNetworkDestination {
+            if networkEditor?.destinationID != id {
+                networkEditor?.finishSourceNameEditing()
+                networkEditor?.removeFromParent()
+                let editor = NetworkOutputSettingsEditor(live: live, destinationID: id)
+                networkEditor = editor; addChild(editor)
+                networkBody.arrangedSubviews.forEach { networkBody.removeArrangedSubview($0); $0.removeFromSuperview() }
+                networkBody.addArrangedSubview(editor.view)
+                networkBody.addArrangedSubview(editor.configurationView)
+                for item in networkBody.arrangedSubviews { item.widthAnchor.constraint(equalTo: networkBody.widthAnchor).isActive = true }
+            }
+            networkEditor?.render()
+        }
         showDetail(destinationForm!)
     }
     private func makeDestinationForm() -> NSView {
-        let stack = WorkspaceColumnStack(content: [removedRemoteNoticeLabel, destinationHeading, outputRow("Name", nameField), validationLabel, enabledButton, nativeBody])
+        editProfileButton.target = self; editProfileButton.action = #selector(editProfile(_:))
+        clearBackgroundButton.target = self; clearBackgroundButton.action = #selector(clearBackground(_:))
+        clearBackgroundButton.toolTip = "Make the background transparent for every output using this profile."
+        let profileRow = pickerRow("Profile", profilePicker, actions: [editProfileButton, clearBackgroundButton])
+        let stack = WorkspaceColumnStack(content: [removedRemoteNoticeLabel, destinationHeading, outputRow("Name", nameField), validationLabel, enabledButton, profileRow, nativeBody, networkBody])
         stack.spacing = 12
         nativeBody.orientation = .vertical; nativeBody.alignment = .leading; nativeBody.spacing = 12
+        networkBody.orientation = .vertical; networkBody.alignment = .leading; networkBody.spacing = 12
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         let document = OutputEditorDocumentView(); document.translatesAutoresizingMaskIntoConstraints = false; scroll.documentView = document
         stack.translatesAutoresizingMaskIntoConstraints = false; document.addSubview(stack)
@@ -301,18 +345,17 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         ])
         return scroll
     }
+    private func buildNetworkBody() {
+        // Populated per selected destination in buildDetail().
+    }
     private func buildNativeBody() {
         let stack = nativeBody
-        editProfileButton.target = self; editProfileButton.action = #selector(editProfile(_:))
-        clearBackgroundButton.target = self; clearBackgroundButton.action = #selector(clearBackground(_:))
-        clearBackgroundButton.toolTip = "Make the background transparent for every native output using this profile."
         identifyButton.target = self; identifyButton.action = #selector(identifyMonitor(_:))
         monitorNameButton.target = self; monitorNameButton.action = #selector(nameMonitor(_:))
         stack.addArrangedSubview(pickerRow("Monitor", monitorPicker, actions: [identifyButton, monitorNameButton]))
-        stack.addArrangedSubview(pickerRow("Profile", profilePicker, actions: [editProfileButton, clearBackgroundButton]))
         stack.addArrangedSubview(statusLabel)
         standbyClockButton.target = self; standbyClockButton.action = #selector(standbyClockChanged(_:))
-        standbyClockButton.toolTip = "Applies to every native output using the selected profile."
+        standbyClockButton.toolTip = "Applies to every output using the selected profile."
         stack.addArrangedSubview(standbyClockButton)
         closeButton.target = self; closeButton.action = #selector(closeOutput(_:)); stack.addArrangedSubview(closeButton)
         let hint = NSTextField(wrappingLabelWithString: "All outputs follow the committed passage. The clock setting belongs to the selected profile. Close this output before changing its monitor. Missing monitors retain their assignments and require explicit reopening.")
@@ -346,6 +389,25 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         if validationLabel.stringValue != (formIssue ?? "") { validationLabel.stringValue = formIssue ?? "" }
         if validationLabel.isHidden != (formIssue == nil) { validationLabel.isHidden = formIssue == nil }
         if enabledButton.state != (output.enabled ? .on : .off) { enabledButton.state = output.enabled ? .on : .off }
+        let profileID = output.profileID
+        let profileEntries = live.outputs.profiles.map { $0.id.uuidString + ":" + $0.name }
+        if profileEntries != self.profileEntries {
+            self.profileEntries = profileEntries; profilePicker.removeAllItems()
+            for profile in live.outputs.profiles {
+                let item = NSMenuItem(title: profile.name, action: nil, keyEquivalent: "")
+                item.representedObject = profile.id; profilePicker.menu?.addItem(item)
+            }
+        }
+        if let profileID {
+            profilePicker.select(profilePicker.itemArray.first { $0.representedObject as? UUID == profileID })
+            editProfileButton.isEnabled = live.outputs.canEdit
+            clearBackgroundButton.isEnabled = live.outputs.canEdit && live.outputs.profile(profileID)?.transparent == false
+        }
+        if let assignment = output.network {
+            networkEditor?.render()
+            _ = assignment
+            return
+        }
         guard let assignment = output.native else { return }
         let input = NativeInput(output: output, configuration: live.outputs.configuration, displayRevision: displays.revision,
                                 openOutputs: Set(live.nativeOutputs.keys), hasScripture: live.projector.projection != nil,
@@ -371,19 +433,6 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         if assignment.monitor == nil { monitorPicker.selectItem(at: 0) }
         if let item = monitorPicker.itemArray.first(where: { ($0.representedObject as? ProjectionMonitorTarget)?.identity == assignment.monitor?.identity }), assignment.monitor != nil { monitorPicker.select(item) }
         monitorPicker.isEnabled = live.nativeOutputs[id] == nil
-        let profileEntries = live.outputs.profiles.map { $0.id.uuidString + ":" + $0.name }
-        if profileEntries != self.profileEntries {
-            self.profileEntries = profileEntries; profilePicker.removeAllItems()
-            // addItem(withTitle:) replaces an existing title. Profile identity,
-            // including copies with the same name, must remain selectable.
-            for profile in live.outputs.profiles {
-                let item = NSMenuItem(title: profile.name, action: nil, keyEquivalent: "")
-                item.representedObject = profile.id; profilePicker.menu?.addItem(item)
-            }
-        }
-        profilePicker.select(profilePicker.itemArray.first { $0.representedObject as? UUID == assignment.profileID })
-        editProfileButton.isEnabled = live.outputs.canEdit
-        clearBackgroundButton.isEnabled = live.outputs.canEdit && live.outputs.profile(assignment.profileID)?.transparent == false
         let showsClock = live.outputs.profile(assignment.profileID)?.standby == .clock
         standbyClockButton.state = showsClock ? .on : .off
         standbyClockButton.isEnabled = live.outputs.canEdit
@@ -429,6 +478,14 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         guard updatesEnabled, !profilesMode, live.outputs.canEdit else { return }
         endNameEditing(); selectDestination(live.outputs.addNative())
     }
+    @objc private func addNDIOutput(_ sender: Any?) {
+        guard updatesEnabled, !profilesMode, live.outputs.canEdit else { return }
+        endNameEditing(); selectDestination(live.outputs.addNetwork(.ndi))
+    }
+    @objc private func addOMTOutput(_ sender: Any?) {
+        guard updatesEnabled, !profilesMode, live.outputs.canEdit else { return }
+        endNameEditing(); selectDestination(live.outputs.addNetwork(.omt))
+    }
     @objc private func addProfile(_ sender: Any?) {
         guard updatesEnabled, profilesMode, let selectedID else { return }
         endNameEditing()
@@ -456,25 +513,35 @@ final class ManageOutputsController: NSViewController, NSTableViewDataSource, NS
         reload()
     }
     @objc private func profileChanged(_ sender: Any?) {
-        guard var output = editedDestination, var assignment = output.native,
+        guard var output = editedDestination,
               let id = profilePicker.selectedItem?.representedObject as? UUID else { return }
-        assignment.profileID = id; assignment.quickEditProfileID = nil
-        output.assignment = .native(assignment); formIssue = live.outputs.update(output)
+        switch output.assignment {
+        case .native(var assignment):
+            assignment.profileID = id; assignment.quickEditProfileID = nil
+            output.assignment = .native(assignment)
+        case .ndi(var assignment):
+            assignment.profileID = id; assignment.quickEditProfileID = nil
+            output.assignment = .ndi(assignment)
+        case .omt(var assignment):
+            assignment.profileID = id; assignment.quickEditProfileID = nil
+            output.assignment = .omt(assignment)
+        }
+        formIssue = live.outputs.update(output)
         live.refreshPreferences()
-        if formIssue == nil { live.showStandby(output.id) }
+        if formIssue == nil, output.native != nil { live.showStandby(output.id) }
         detailKey = nil; reload()
     }
     @objc private func standbyClockChanged(_ sender: NSButton) {
-        guard let id = editedDestination?.native?.profileID,
+        guard let id = editedDestination?.profileID,
               var profile = live.outputs.profile(id) else { return }
         profile.standby = sender.state == .on ? .clock : .hidden
         live.outputs.updateProfile(profile); live.refreshPreferences()
         if profile.standby == .clock { live.showStandbyOutputs(using: id) }
         reload()
     }
-    @objc private func editProfile(_ sender: Any?) { if let id = editedDestination?.native?.profileID { selectProfile(id) } }
+    @objc private func editProfile(_ sender: Any?) { if let id = editedDestination?.profileID { selectProfile(id) } }
     @objc private func clearBackground(_ sender: Any?) {
-        guard let id = editedDestination?.native?.profileID,
+        guard let id = editedDestination?.profileID,
               var profile = live.outputs.profile(id) else { return }
         profile.transparent = true
         formIssue = live.outputs.updateProfile(profile)

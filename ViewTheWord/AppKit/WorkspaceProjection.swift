@@ -2,8 +2,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// The sole committed scripture publisher and owner of every native output window.
-/// Owns the NSWindow directly; it deliberately has no NSWindowController.
+/// The sole committed scripture publisher and owner of every native output window
+/// plus the shared network-output router for NDI/OMT destinations.
+/// Owns native NSWindows directly; it deliberately has no NSWindowController.
 @MainActor
 final class LiveProjectionController: ObservableObject {
     private enum Notice {
@@ -27,6 +28,7 @@ final class LiveProjectionController: ObservableObject {
     }
     let projectionDisplays: ProjectionDisplayManager
     let outputs: OutputConfigurationStore
+    let network: any NetworkOutputDriving
     private let sleepPrevention: ProjectionSleepPrevention
     private var displayObservation: UUID?
     private var observedDisplays: [ProjectionMonitor] = []
@@ -39,6 +41,8 @@ final class LiveProjectionController: ObservableObject {
     var nativeWindowFactory: ((OutputDestination, NativeOutputRenderModel, ProjectorViewModel) -> NSWindow?)?
     @Published private(set) var windowOpened = false
     var hasNativeWindows: Bool { !nativeOutputs.isEmpty }
+    var hasNetworkOutputs: Bool { !network.activeIDs.isEmpty }
+    var hasOpenOutputs: Bool { hasNativeWindows || hasNetworkOutputs }
     @Published private(set) var isProjecting = false
     @Published private var notice: Notice?
     @Published private(set) var source: ProjectionSource?
@@ -61,13 +65,14 @@ final class LiveProjectionController: ObservableObject {
     init(projector: ProjectorViewModel? = nil, library: BibleLibrary? = nil,
          defaults: UserDefaults = .standard, refreshReader: VerseTargetModel? = nil,
          projectionDisplays: ProjectionDisplayManager? = nil, sleepPrevention: ProjectionSleepPrevention? = nil,
-         outputs: OutputConfigurationStore? = nil) {
+         outputs: OutputConfigurationStore? = nil, network: (any NetworkOutputDriving)? = nil) {
         self.projector = projector ?? ProjectorViewModel()
         self.library = library ?? .shared; self.defaults = defaults
         self.refreshReader = refreshReader ?? VerseTargetModel()
         let displays = projectionDisplays ?? ProjectionDisplayManager(defaults: defaults)
         self.projectionDisplays = displays
         self.outputs = outputs ?? OutputConfigurationStore(defaults: defaults, displays: displays)
+        self.network = network ?? NetworkOutputRouter()
         self.sleepPrevention = sleepPrevention ?? ProjectionSleepPrevention()
         observedDisplays = displays.displays
         displayObservation = displays.observe { [weak self] in self?.projectionDisplaysChanged() }
@@ -85,7 +90,21 @@ final class LiveProjectionController: ObservableObject {
                       destination.enabled, let assignment = destination.native else { return false }
                 return assignment.monitor?.identity == opening.monitorIdentity
             }
+            self.network.reconcile(configuration.destinations)
         }.store(in: &subscriptions)
+        self.network.stateChanged = { [weak self] id, state in
+            guard let self else { return }
+            self.objectWillChange.send()
+            self.updateSleepPrevention()
+            // Async helper start returns success before ready; surface later
+            // failures and soft publish warnings in the shared projection notice.
+            if let reason = state.failureReason {
+                self.notice = .projectionFailure(reason)
+            } else if let warning = self.network.publicationWarning(id) {
+                self.notice = .projectionFailure(warning)
+            }
+            self.clearLiveStateIfNoOutputsRemain()
+        }
         NotificationCenter.default.publisher(for: NSWindow.willCloseNotification).sink { [weak self] note in
             guard let self, let window = note.object as? NSWindow,
                   let output = self.nativeOutputs.values.first(where: { $0.window === window }) else { return }
@@ -218,6 +237,15 @@ final class LiveProjectionController: ObservableObject {
         var problems: [String] = []
         for destination in outputs.destinations where destination.enabled {
             if let issue = outputs.conflict(for: destination) { problems.append("\(destination.name): \(issue)"); continue }
+            if destination.isNetworkDestination {
+                if preserveBlanking {
+                    if network.activeIDs.contains(destination.id) { available = true }
+                    continue
+                }
+                if startNetworkDestination(destination) { available = true }
+                else { problems.append("\(destination.name): Could not start \(destination.networkTechnology?.title ?? "network") output.") }
+                continue
+            }
             guard let assignment = destination.native else { continue }
             // Automatic refresh can update an existing output, never reopen it.
             if nativeOutputs[destination.id] == nil {
@@ -246,6 +274,7 @@ final class LiveProjectionController: ObservableObject {
         for output in nativeOutputs.values {
             if let window = output.window, !preserveBlanking { bringProjectorToFront(window) }
         }
+        publishNetworkSnapshot()
         updateSleepPrevention()
         if !problems.isEmpty { notice = .projectionFailure(problems.joined(separator: "\n")) }
     }
@@ -290,7 +319,9 @@ final class LiveProjectionController: ObservableObject {
     }
     func refreshPreferences() {
         syncDestinations()
-        if windowOpened, nativeOutputs.isEmpty {
+        network.reconcile(outputs.destinations)
+        publishNetworkSnapshot()
+        if windowOpened, nativeOutputs.isEmpty, network.activeIDs.isEmpty {
             deferClearCommittedProjection()
         }
         refreshSourceIfNeeded()
@@ -382,8 +413,55 @@ final class LiveProjectionController: ObservableObject {
         }
     }
     private func updateSleepPrevention() {
-        if nativeOutputs.values.contains(where: { $0.window != nil }) { sleepPrevention.start() }
+        if nativeOutputs.values.contains(where: { $0.window != nil }) || !network.activeIDs.isEmpty { sleepPrevention.start() }
         else { sleepPrevention.stop() }
+    }
+    private func startNetworkDestination(_ destination: OutputDestination) -> Bool {
+        network.start(destination)
+    }
+    @discardableResult
+    func startNetworkOutput(_ id: UUID) -> String? {
+        guard let destination = outputs.destination(id), destination.enabled, destination.isNetworkDestination else {
+            return "Enable this network output before starting it."
+        }
+        // Admit with the same raw snapshot + destination profile that publish uses.
+        if let problem = NetworkRenderAdmission.problem(
+            content: networkContent,
+            profile: outputs.profile(destination.profileID ?? NativeOutputProfile.audienceID) ?? .audience
+        ) {
+            return problem
+        }
+        guard startNetworkDestination(destination) else { return "Could not start \(destination.networkTechnology?.title ?? "network") output." }
+        publishNetworkSnapshot(); updateSleepPrevention(); objectWillChange.send()
+        return nil
+    }
+    func stopNetworkOutput(_ id: UUID) {
+        network.stop(id); updateSleepPrevention(); clearLiveStateIfNoOutputsRemain(); objectWillChange.send()
+    }
+    func refreshNetworkPublication() { publishNetworkSnapshot() }
+    /// Raw committed scripture fields. Each destination applies its own profile
+    /// components during render; Start Output must admit this same payload.
+    private var networkContent: NetworkScriptureContent {
+        guard let projection = projector.projection, !projection.blanked else { return .empty }
+        return NetworkScriptureContent(
+            primary: projection.data.primaryText,
+            secondary: projection.data.secondaryText,
+            reference: projection.data.title,
+            primaryName: projection.data.primaryTranslationName,
+            secondaryName: projection.data.secondaryTranslationName)
+    }
+    private func publishNetworkSnapshot() {
+        let blanked = projector.projection == nil || projector.isBlanked
+        let destinations = outputs.destinations
+        let content = blanked ? NetworkScriptureContent.empty : networkContent
+        network.publish(.init(content: content, blanked: blanked, revision: UInt64(projector.revision)),
+                        destinations: destinations, profiles: outputs.profiles)
+    }
+    private func retainsNetworkClock(onStop id: UUID) -> Bool {
+        guard let destination = outputs.destination(id),
+              let profileID = destination.profileID,
+              let profile = outputs.profile(profileID) else { return false }
+        return profile.standby == .clock
     }
     private func bringProjectorToFront(_ window: NSWindow) {
         let priorKeyWindow = NSApplication.shared.keyWindow
@@ -398,8 +476,11 @@ final class LiveProjectionController: ObservableObject {
     private var hasEligiblePendingDestination: Bool {
         guard pendingSource != nil else { return false }
         return outputs.destinations.contains { destination in
-            guard destination.enabled, outputs.conflict(for: destination) == nil,
-                  let assignment = destination.native, let target = assignment.monitor else { return false }
+            guard destination.enabled, outputs.conflict(for: destination) == nil else { return false }
+            if let network = destination.network {
+                return network.settings.isValid
+            }
+            guard let assignment = destination.native, let target = assignment.monitor else { return false }
             return nativeOpeningIntents[destination.id]?.token == intent &&
                 nativeOpeningIntents[destination.id]?.monitorIdentity == target.identity && projectionDisplays.resolve(target) != nil
         }
@@ -415,7 +496,10 @@ final class LiveProjectionController: ObservableObject {
         nativeOpeningIntents.removeValue(forKey: output.id)
         projectionDisplays.unlock(owner: output.id)
         updateSleepPrevention()
-        guard windowOpened, nativeOutputs.isEmpty else { return }
+        clearLiveStateIfNoOutputsRemain()
+    }
+    private func clearLiveStateIfNoOutputsRemain() {
+        guard windowOpened, nativeOutputs.isEmpty, network.activeIDs.isEmpty else { return }
         if !hasEligiblePendingDestination {
             let canceledModel = preparingModel
             preparingModel = nil; pendingSource = nil; intent = UUID()
@@ -431,7 +515,9 @@ final class LiveProjectionController: ObservableObject {
         cancelPreparation(); repositionTask?.cancel(); repositionTask = nil
         isClosing = true
         // Confidence remains a clock on Stop, without a scripture owner.
+        // Network destinations with clock standby keep publishing standby frames.
         for output in Array(nativeOutputs.values) where output.appearance.profile.standby != .clock { closeNativeOutput(output.id) }
+        for id in Array(network.activeIDs) where !retainsNetworkClock(onStop: id) { network.stop(id) }
         deferClearCommittedProjection()
     }
     private func deferClearCommittedProjection() {
@@ -441,20 +527,37 @@ final class LiveProjectionController: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.projector.revision == revision else { return }
             if self.intent == cancellationIntent, self.pendingSource == nil { self.isProjecting = false }
-            self.projector.clearProjection(); self.source = nil; self.windowOpened = false
+            self.projector.clearProjection(); self.source = nil
+            // Scripture ownership ends; retained native/network clocks may remain.
+            self.windowOpened = false
+            self.publishNetworkSnapshot()
+            self.updateSleepPrevention()
         }
     }
     func toggleBlank() {
         guard windowOpened else { return }
         projector.toggleBlank()
+        publishNetworkSnapshot()
     }
     func shutdown() {
         cancelPreparation(); preferenceTask?.cancel(); repositionTask?.cancel()
         for output in Array(nativeOutputs.values) { closeNativeOutput(output.id) }
+        for id in network.activeIDs { network.stop(id) }
         deferClearCommittedProjection()
         projectionDisplays.closeIdentification()
         if let displayObservation { projectionDisplays.removeObserver(displayObservation) }
         displayObservation = nil; subscriptions.removeAll()
+    }
+    /// Quit path: wait for each helper's stop/flush handshake before the app exits.
+    func shutdownForTermination() async {
+        cancelPreparation(); preferenceTask?.cancel(); repositionTask?.cancel()
+        for output in Array(nativeOutputs.values) { closeNativeOutput(output.id) }
+        await network.shutdown()
+        projector.clearProjection(); source = nil; windowOpened = false
+        projectionDisplays.closeIdentification()
+        if let displayObservation { projectionDisplays.removeObserver(displayObservation) }
+        displayObservation = nil; subscriptions.removeAll()
+        sleepPrevention.stop()
     }
 }
 
@@ -470,7 +573,7 @@ extension MainWorkspaceController {
         NSApplication.shared.sendAction(#selector(AppDelegate.showManageOutputs(_:)), to: nil, from: sender)
     }
     @objc func showPreview(_ sender: Any?) {
-        guard windowOpened || liveProjection.hasNativeWindows else { return }
+        guard windowOpened || liveProjection.hasOpenOutputs else { return }
         if preview.isShown { preview.performClose(sender); return }
         preview.behavior = .transient
         preview.contentViewController = NSHostingController(rootView: ProjectionPreview(outputs: liveProjection.outputs, displays: liveProjection.projectionDisplays).environmentObject(projector))
@@ -483,15 +586,17 @@ private struct ProjectionPreview: View {
     @ObservedObject var displays: ProjectionDisplayManager
     @State private var selected: UUID?
     var body: some View {
-        let native = outputs.destinations.filter { $0.native != nil }
-        let destination = native.first { $0.id == selected } ?? native.first
-        let profile = destination?.native.flatMap { outputs.profile($0.profileID) } ?? .audience
-        let size = destination?.native?.monitor.flatMap { displays.resolve($0)?.frame.size } ?? CGSize(width: 1920, height: 1080)
+        let destinations = outputs.destinations
+        let destination = destinations.first { $0.id == selected } ?? destinations.first
+        let profile = destination?.profileID.flatMap(outputs.profile) ?? .audience
+        let size: CGSize = destination?.native?.monitor.flatMap { displays.resolve($0)?.frame.size }
+            ?? destination?.network.map { CGSize(width: $0.settings.width, height: $0.settings.height) }
+            ?? CGSize(width: 1920, height: 1080)
         let scale = min(520 / max(1, size.width), 320 / max(1, size.height))
         VStack(alignment: .leading, spacing: 10) {
-            if !native.isEmpty {
+            if !destinations.isEmpty {
                 Picker("Output", selection: Binding(get: { destination?.id }, set: { selected = $0 })) {
-                    ForEach(native) { Text($0.name).tag(Optional($0.id)) }
+                    ForEach(destinations) { Text($0.name).tag(Optional($0.id)) }
                 }.pickerStyle(.menu)
             }
             ProjectorView(profile: profile).frame(width: size.width, height: size.height)
