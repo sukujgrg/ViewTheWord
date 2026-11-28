@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Built without App Sandbox. When launched as ViewTheWord's child, the
+         helper still inherits the app sandbox (including network.server).
+         disable-library-validation is required so the separately installed NDI
+         runtime (NewTek team) can load after the helper verifies its signature. -->
+    <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>

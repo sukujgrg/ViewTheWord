@@ -11,5 +11,11 @@
 	<true/>
 	<key>com.apple.security.files.user-selected.read-only</key>
 	<true/>
+	<!-- The embedded helper is built unsandboxed, but as this app's child it
+	     inherits the app sandbox. NDI/OMT sources must listen, so allow server. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>

@@ -89,5 +89,14 @@ imports, bookmarks, history, and settings. See [self-updates](self-updates.md).
 - Choose None, disable a destination and unplug/reconnect one monitor. Assignments/names must remain remembered; a disabled or unavailable assignment must not reserve the screen. Reconnecting must never automatically move/reopen output. Reject two enabled destinations on one connected screen, including when a formerly missing assignment returns.
 - Verify native preview follows the selected destination profile and committed verse while browsing/searching another tab. Check accessibility component labels and physical slider tracking, keyboard arrows, profile duplication and colour wells. Corrupt/future output settings must be retained until explicit recovery, with a recovery copy after Restore Defaults.
 
+## Network outputs (NDI and OMT) — verify before ship
+
+- On a signed, sandboxed build (`make build` / `make release-notarize`), verify **Local Network** discovery/advertisement on macOS 26 for both NDI (`_ndi._tcp`) and OMT (`_omt._tcp`) from the child helper with the declared `NSLocalNetworkUsageDescription` and `NSBonjourServices` keys in `ViewTheWord/Info.plist`.
+- With `ENABLE_APP_SANDBOX = YES` on the parent app, verify the sandbox-inheriting helper can `dlopen` the installed NDI runtime from `/usr/local/lib/libndi.dylib` and `/Library/NDI SDK for Apple/lib/macOS/libndi.dylib`, and confirm a clear error when NDI is not installed.
+- Add NDI and OMT outputs in Manage Outputs, switch Native → Network → Native and confirm Profile controls remain intact. Edit Source Name and switch rows without pressing Return; verify the draft commits and invalid names restore the saved value.
+- Start an OMT/NDI output in **Transparent Alpha** mode with Audience and Lower Third profiles and verify live scripture keys transparent in an NDI/OMT receiver; switch to Confidence and blank/Stop to verify the opaque standby clock retains its backdrop and advances across a minute boundary.
+- Verify **Chroma Colour** mode fills with the selected profile's background colour, Stop clears live state when only network outputs were active, `pmset -g assertions` shows one sleep-prevention assertion while active and zero after Stop/Quit, and quitting ViewTheWord cleanly flushes and exits all `ViewTheWordNetworkHelper` children.
+
+
 
 

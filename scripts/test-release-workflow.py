@@ -240,12 +240,20 @@ class ReleaseFlowTests(unittest.TestCase):
             override = self.signature_overrides.get((binary.name, arch), {})
             if "-dv" in args:
                 flags = "0x10000(runtime)" if override.get("runtime", True) else "0x0(none)"
-                return f"CodeDirectory v=20500 flags={flags}\nTeamIdentifier={override.get('team', self.signing_team)}"
+                default_identifier = ("com.suku.ViewTheWord.network-helper"
+                                      if binary.name == "ViewTheWordNetworkHelper" else binary.name)
+                identifier = override.get("identifier", default_identifier)
+                return (f"Identifier={identifier}\nCodeDirectory v=20500 flags={flags}\n"
+                        f"TeamIdentifier={override.get('team', self.signing_team)}")
             self.assertIn("--xml", args)
-            entitlements = ({"com.apple.security.app-sandbox": True,
-                             "com.apple.security.temporary-exception.mach-lookup.global-name":
-                             ["suku.ViewTheWord-spks", "suku.ViewTheWord-spki"]}
-                            if binary.name == "ViewTheWord" else {})
+            if binary.name == "ViewTheWord":
+                entitlements = {"com.apple.security.app-sandbox": True,
+                                "com.apple.security.temporary-exception.mach-lookup.global-name":
+                                ["suku.ViewTheWord-spks", "suku.ViewTheWord-spki"]}
+            elif binary.name == "ViewTheWordNetworkHelper":
+                entitlements = {"com.apple.security.cs.disable-library-validation": True}
+            else:
+                entitlements = {}
             entitlements = override.get("entitlements", entitlements)
             return plistlib.dumps(entitlements).decode() if entitlements else ""
         if args[0] == "xcodebuild":
@@ -255,6 +263,7 @@ class ReleaseFlowTests(unittest.TestCase):
             if "archive" in args:
                 self.assertIn("ARCHS=arm64", args)
                 self.assertIn("ONLY_ACTIVE_ARCH=NO", args)
+                self.assertNotIn("SKIP_INSTALL=NO", args)
                 self.assertNotIn("CODE_SIGNING_ALLOWED=NO", args)
                 self.assertFalse(any(arg.startswith("MARKETING_VERSION=") for arg in args))
                 build = next(arg.split("=", 1)[1] for arg in args if arg.startswith("CURRENT_PROJECT_VERSION="))
@@ -273,6 +282,14 @@ class ReleaseFlowTests(unittest.TestCase):
                 (app / "Info.plist").write_bytes(plistlib.dumps(info))
                 (app / "MacOS").mkdir()
                 (app / "MacOS/ViewTheWord").write_bytes(b"fixture executable")
+                if self.missing_binary != "ViewTheWordNetworkHelper":
+                    (app / "Helpers").mkdir()
+                    (app / "Helpers/ViewTheWordNetworkHelper").write_bytes(b"fixture helper executable")
+                omt = app / "Frameworks/OMT"
+                for name in ("libomt.dylib", "libvmx.dylib"):
+                    if name != self.missing_binary:
+                        omt.mkdir(parents=True, exist_ok=True)
+                        (omt / name).write_bytes(b"fixture OMT library")
                 framework = app / "Frameworks/Sparkle.framework"
                 for name in ("Sparkle", "Autoupdate", "Updater.app/Contents/MacOS/Updater",
                              "XPCServices/Installer.xpc/Contents/MacOS/Installer",
@@ -290,8 +307,9 @@ class ReleaseFlowTests(unittest.TestCase):
             return
         if args[0] == "lipo":
             if args[-1] == "-archs":
-                self.assertEqual(Path(args[1]).name, "ViewTheWord")
-                return self.main_architectures
+                name = Path(args[1]).name
+                self.assertIn(name, ("ViewTheWord", "ViewTheWordNetworkHelper", "libomt.dylib"))
+                return self.main_architectures if name == "ViewTheWord" else "arm64"
             self.assertEqual(args[-2:], ("-verify_arch", "arm64"))
             if Path(args[1]).name == self.missing_arm_binary:
                 raise subprocess.CalledProcessError(1, args)
@@ -1038,7 +1056,7 @@ class ReleaseFlowTests(unittest.TestCase):
         self.assertEqual(self.archive_count(), 0)
 
     def test_every_shipped_binary_must_support_arm64(self):
-        for name in ("ViewTheWord", "Sparkle", "Autoupdate", "Updater", "Installer", "Downloader"):
+        for name in ("ViewTheWord", "ViewTheWordNetworkHelper", "Sparkle", "Autoupdate", "Updater", "Installer", "Downloader", "libomt.dylib", "libvmx.dylib"):
             with self.subTest(binary=name):
                 self.missing_arm_binary = name
                 with self.assertRaises(subprocess.CalledProcessError):
@@ -1053,12 +1071,24 @@ class ReleaseFlowTests(unittest.TestCase):
         self.assertEqual(self.count("xcrun", "notarytool", "submit"), 0)
         self.assert_not_published()
 
-    def test_missing_sparkle_binaries_are_rejected_before_notarization(self):
-        for name in ("Sparkle", "Autoupdate", "Updater", "Installer", "Downloader"):
+    def test_missing_embedded_binaries_are_rejected_before_notarization(self):
+        for name in ("ViewTheWordNetworkHelper", "libomt.dylib", "libvmx.dylib", "Sparkle", "Autoupdate", "Updater", "Installer", "Downloader"):
             with self.subTest(binary=name):
                 self.missing_binary = name
                 with self.assertRaisesRegex(release.ReleaseError, "Required executable is missing"):
                     self.invoke(no_publish=True)
+        self.assertEqual(self.count("xcrun", "notarytool", "submit"), 0)
+
+    def test_network_helper_identifier_entitlement_and_omt_team_are_required(self):
+        self.signature_overrides = {("ViewTheWordNetworkHelper", "arm64"): {"identifier": "wrong.id"}}
+        with self.assertRaisesRegex(release.ReleaseError, "Network helper signing identifier"):
+            self.invoke(no_publish=True)
+        self.signature_overrides = {("ViewTheWordNetworkHelper", "arm64"): {"entitlements": {}}}
+        with self.assertRaisesRegex(release.ReleaseError, "disable-library-validation"):
+            self.invoke(no_publish=True)
+        self.signature_overrides = {("libomt.dylib", "arm64"): {"team": "OTHERTEAM"}}
+        with self.assertRaisesRegex(release.ReleaseError, "Signing team differs"):
+            self.invoke(no_publish=True)
         self.assertEqual(self.count("xcrun", "notarytool", "submit"), 0)
 
     def test_wrong_team_in_helper_is_rejected(self):

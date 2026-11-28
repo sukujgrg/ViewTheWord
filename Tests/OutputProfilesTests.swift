@@ -122,8 +122,8 @@ final class OutputProfilesTests: XCTestCase {
         defer { live.shutdown() }
         let manager = ManageOutputsController(live: live); _ = manager.view
         let audience = live.outputs.destinations[0].id
-        XCTAssertNotNil(manager.addOutputButton.image)
-        XCTAssertEqual(manager.addOutputButton.accessibilityLabel(), "Add output")
+        XCTAssertNotNil(manager.addOutputMenu.itemArray.first?.image)
+        XCTAssertEqual(manager.addOutputMenu.accessibilityLabel(), "Add output")
         XCTAssertEqual(manager.removeOutputButton.accessibilityLabel(), "Remove output")
         XCTAssertEqual(manager.table.focusRingType, .none)
         XCTAssertEqual(manager.defaultButton.title, "Default"); XCTAssertFalse(manager.defaultButton.isEnabled)
@@ -131,7 +131,7 @@ final class OutputProfilesTests: XCTestCase {
         manager.controlTextDidBeginEditing(.init(name: NSControl.textDidBeginEditingNotification, object: manager.nameField))
         manager.nameField.stringValue = "Audience renamed"
         manager.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: manager.nameField))
-        manager.addOutputButton.performClick(nil)
+        NSApp.sendAction(manager.addNativeItem.action!, to: manager.addNativeItem.target, from: manager.addNativeItem)
         let added = try XCTUnwrap(live.outputs.destinations.last)
         XCTAssertEqual(live.outputs.destination(audience)?.name, "Audience renamed", "Add must finish the original name draft before changing selection")
         XCTAssertNotNil(added.native); XCTAssertFalse(added.enabled)
@@ -151,22 +151,22 @@ final class OutputProfilesTests: XCTestCase {
         let selected = live.outputs.defaultDestination!.id
         let saved = live.outputs.configuration
         manager.selectProfile(NativeOutputProfile.audienceID)
-        XCTAssertTrue(manager.addOutputButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(manager.addOutputMenu.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(manager.defaultButton.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(manager.addProfileButton.isHiddenOrHasHiddenAncestor)
-        NSApp.sendAction(manager.addOutputButton.action!, to: manager.addOutputButton.target, from: manager.addOutputButton)
+        NSApp.sendAction(manager.addNativeItem.action!, to: manager.addNativeItem.target, from: manager.addNativeItem)
         NSApp.sendAction(manager.removeOutputButton.action!, to: manager.removeOutputButton.target, from: manager.removeOutputButton)
         NSApp.sendAction(manager.defaultButton.action!, to: manager.defaultButton.target, from: manager.defaultButton)
         XCTAssertEqual(live.outputs.configuration, saved)
         manager.selectDestination(selected)
-        XCTAssertFalse(manager.addOutputButton.isHiddenOrHasHiddenAncestor)
-        XCTAssertNotNil(manager.addOutputButton.image, "The add icon must survive section reattachment")
+        XCTAssertFalse(manager.addOutputMenu.isHiddenOrHasHiddenAncestor)
+        XCTAssertNotNil(manager.addOutputMenu.itemArray.first?.image, "The add icon must survive section reattachment")
         XCTAssertFalse(manager.removeOutputButton.isHiddenOrHasHiddenAncestor)
         manager.removeOutputButton.performClick(nil)
         XCTAssertNil(live.outputs.defaultDestination, "Removing the default must leave None, without choosing the next row")
         manager.pauseUpdates()
         let stopped = live.outputs.configuration
-        NSApp.sendAction(manager.addOutputButton.action!, to: manager.addOutputButton.target, from: manager.addOutputButton)
+        NSApp.sendAction(manager.addNativeItem.action!, to: manager.addNativeItem.target, from: manager.addNativeItem)
         NSApp.sendAction(manager.defaultButton.action!, to: manager.defaultButton.target, from: manager.defaultButton)
         NSApp.sendAction(manager.removeOutputButton.action!, to: manager.removeOutputButton.target, from: manager.removeOutputButton)
         XCTAssertEqual(live.outputs.configuration, stopped)
@@ -268,7 +268,7 @@ final class OutputProfilesTests: XCTestCase {
         let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
         XCTAssertEqual(store.destinations.map(\.id), [nativeID])
         XCTAssertNil(store.configuration.defaultDestinationID, "A default that pointed at a dropped remote destination becomes None")
-        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Native outputs and profiles were kept.")
+        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Remaining outputs and profiles were kept.")
         let persisted = try XCTUnwrap(defaults.data(forKey: AppDefaultsKey.outputConfiguration))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: persisted) as? [String: Any])
         let destinations = try XCTUnwrap(object["destinations"] as? [[String: Any]])
@@ -300,7 +300,7 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertTrue(store.destinations.isEmpty)
         XCTAssertNil(store.configuration.defaultDestinationID)
         XCTAssertTrue(store.canEdit)
-        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Add a native monitor output to continue.")
+        XCTAssertEqual(store.removedRemoteOutputsNotice, "Former AltView outputs were removed. Add an output to continue.")
         _ = NSApplication.shared
         let live = LiveProjectionController(defaults: defaults,
                                             projectionDisplays: ProjectionDisplayManager(displays: { [] }),
@@ -316,6 +316,49 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertFalse(((persisted["destinations"] as? [[String: Any]]) ?? []).contains {
             ($0["assignment"] as? [String: Any])?["altView"] != nil
         })
+    }
+    func testNetworkDestinationsRoundTripAndRemainIndependentOfNativeMonitors() throws {
+        let defaults = defaults()
+        let store = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        let ndi = store.addNetwork(.ndi)
+        let omt = store.addNetwork(.omt)
+        XCTAssertEqual(store.destination(ndi)?.networkTechnology, .ndi)
+        XCTAssertEqual(store.destination(omt)?.networkTechnology, .omt)
+        // Source names are unique per technology; NDI and OMT may share a label.
+        XCTAssertEqual(store.destination(ndi)?.network?.settings.sourceName, "ViewTheWord")
+        XCTAssertEqual(store.destination(omt)?.network?.settings.sourceName, "ViewTheWord")
+        XCTAssertNil(store.conflict(for: store.destination(ndi)!))
+        let reloaded = OutputConfigurationStore(defaults: defaults, displays: ProjectionDisplayManager(displays: { [] }))
+        XCTAssertEqual(Set(reloaded.destinations.compactMap(\.networkTechnology)), [.ndi, .omt])
+        XCTAssertEqual(reloaded.destination(ndi)?.network?.settings.sourceID, store.destination(ndi)?.network?.settings.sourceID)
+        XCTAssertNil(store.editNetworkDestination(ndi) { $0.settings.sourceName = "ViewTheWord Pulpit" })
+        XCTAssertEqual(store.destination(ndi)?.network?.settings.sourceName, "ViewTheWord Pulpit")
+        XCTAssertNil(store.editNetworkDestination(omt) { $0.settings.sourceName = "ViewTheWord Pulpit" })
+        let ndi2 = store.addNetwork(.ndi)
+        // First NDI was renamed, so the default label is free again within NDI.
+        XCTAssertEqual(store.destination(ndi2)?.network?.settings.sourceName, "ViewTheWord")
+        XCTAssertNotNil(store.editNetworkDestination(ndi2) { $0.settings.sourceName = "ViewTheWord Pulpit" })
+        XCTAssertNil(store.editNetworkDestination(ndi2) { $0.settings.sourceName = "ViewTheWord Stage" })
+    }
+    func testNetworkContentRouteSelectsOnceUntilInvalidated() {
+        let route = NetworkContentRoute()
+        let first = route.select()
+        XCTAssertEqual(first.epoch, 1)
+        XCTAssertTrue(first.changed)
+        let again = route.select()
+        XCTAssertEqual(again.epoch, 1)
+        XCTAssertFalse(again.changed)
+        XCTAssertTrue(route.isCurrent(1))
+        route.invalidate()
+        XCTAssertFalse(route.isCurrent(1))
+        let after = route.select()
+        XCTAssertFalse(after.changed)
+    }
+    func testNetworkRenderAdmissionRejectsOversizedFields() {
+        let huge = String(repeating: "a", count: 8_193)
+        let content = NetworkScriptureContent(primary: huge)
+        XCTAssertNotNil(NetworkRenderAdmission.problem(content: content, profile: .audience))
+        XCTAssertNil(NetworkRenderAdmission.problem(content: .init(primary: "In the beginning"), profile: .audience))
     }
     func testCorruptNativeAssignmentRemainsRecoverableInsteadOfSilentDrop() throws {
         let defaults = defaults()
@@ -903,6 +946,338 @@ final class OutputProfilesTests: XCTestCase {
         XCTAssertTrue(live.nativeOutputs.isEmpty, "Changing a non-clock monitor assignment cannot open output")
     }
 
+    func testCloseProjectorRetainsNetworkClockStandbyAndStopsOthers() async throws {
+        let network = RecordingNetworkDriver()
+        let live = LiveProjectionController(
+            defaults: defaults(),
+            projectionDisplays: ProjectionDisplayManager(displays: { [] }),
+            network: network)
+        defer { live.shutdown() }
+        live.nativeWindowFactory = { _, _, _ in nil }
+        var audience = live.outputs.destinations[0]
+        audience.enabled = false
+        XCTAssertNil(live.outputs.update(audience))
+        let clock = live.outputs.addNetwork(.omt)
+        var clockDestination = live.outputs.destination(clock)!
+        clockDestination.enabled = true
+        clockDestination.assignment = .omt(.init(settings: clockDestination.network!.settings,
+                                                 profileID: NativeOutputProfile.confidenceID))
+        XCTAssertNil(live.outputs.update(clockDestination))
+        let plain = live.outputs.addNetwork(.ndi)
+        var plainDestination = live.outputs.destination(plain)!
+        plainDestination.enabled = true
+        XCTAssertNil(live.outputs.update(plainDestination))
+        live.publishRow(projection(), from: UUID())
+        XCTAssertEqual(Set(network.started), [clock, plain])
+        network.stopped.removeAll()
+        live.closeProjector()
+        await settle()
+        XCTAssertEqual(Set(network.stopped), [plain])
+        XCTAssertTrue(network.activeIDs.contains(clock))
+        XCTAssertFalse(network.activeIDs.contains(plain))
+        XCTAssertTrue(network.published.contains(where: \.blanked))
+    }
 
+    func testStartNetworkOutputAdmitsRawSnapshotWithDestinationProfile() throws {
+        let network = RecordingNetworkDriver()
+        let live = LiveProjectionController(
+            defaults: defaults(),
+            projectionDisplays: ProjectionDisplayManager(displays: { [] }),
+            network: network)
+        defer { live.shutdown() }
+        live.nativeWindowFactory = { _, _, _ in nil }
+        let omt = live.outputs.addNetwork(.omt)
+        var destination = live.outputs.destination(omt)!
+        destination.enabled = true
+        destination.assignment = .omt(.init(settings: destination.network!.settings,
+                                            profileID: NativeOutputProfile.lowerThirdID))
+        XCTAssertNil(live.outputs.update(destination))
+        let prepared = projection()
+        live.projector.project(prepared.data, owner: prepared.owner)
+        XCTAssertNil(live.startNetworkOutput(omt))
+        XCTAssertEqual(network.started, [omt])
+        XCTAssertEqual(network.published.last?.content.primary, "Committed primary")
+        XCTAssertEqual(network.published.last?.content.secondary, "Committed secondary")
+    }
+
+    func testSwitchingBetweenNativeAndNetworkDestinationsPreservesProfileControlsAndCommitsSourceName() throws {
+        _ = NSApplication.shared
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
+        defer { live.shutdown() }
+        let audience = live.outputs.destinations[0].id
+        let ndi = live.outputs.addNetwork(.ndi)
+        let omt = live.outputs.addNetwork(.omt)
+        let manager = ManageOutputsController(live: live); _ = manager.view
+        XCTAssertTrue(manager.profilePicker.isDescendant(of: manager.view))
+        XCTAssertFalse(manager.profilePicker.isHiddenOrHasHiddenAncestor)
+        manager.selectDestination(ndi)
+        XCTAssertTrue(manager.profilePicker.isDescendant(of: manager.view))
+        XCTAssertFalse(manager.profilePicker.isHiddenOrHasHiddenAncestor)
+        let ndiEditor = try XCTUnwrap(manager.children.compactMap { $0 as? NetworkOutputSettingsEditor }.first)
+        ndiEditor.controlTextDidBeginEditing(.init(name: NSControl.textDidBeginEditingNotification, object: ndiEditor.sourceName))
+        ndiEditor.sourceName.stringValue = "Main Pulpit"
+        ndiEditor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: ndiEditor.sourceName))
+        // Switching destinations without pressing Return must commit the draft.
+        manager.selectDestination(omt)
+        XCTAssertEqual(live.outputs.destination(ndi)?.network?.settings.sourceName, "Main Pulpit")
+        let omtEditor = try XCTUnwrap(manager.children.compactMap { $0 as? NetworkOutputSettingsEditor }.first)
+        let savedOMTName = try XCTUnwrap(live.outputs.destination(omt)?.network?.settings.sourceName)
+        omtEditor.controlTextDidBeginEditing(.init(name: NSControl.textDidBeginEditingNotification, object: omtEditor.sourceName))
+        omtEditor.sourceName.stringValue = "Invalid/Name"
+        omtEditor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: omtEditor.sourceName))
+        omtEditor.controlTextDidEndEditing(.init(name: NSControl.textDidEndEditingNotification, object: omtEditor.sourceName))
+        XCTAssertEqual(live.outputs.destination(omt)?.network?.settings.sourceName, savedOMTName)
+        XCTAssertEqual(omtEditor.sourceName.stringValue, savedOMTName, "Invalid source name must restore the saved value")
+        XCTAssertFalse(omtEditor.validationLabel.isHidden)
+        // Switching back to Native must still display Profile picker and actions.
+        manager.selectDestination(audience)
+        XCTAssertTrue(manager.profilePicker.isDescendant(of: manager.view))
+        XCTAssertFalse(manager.profilePicker.isHiddenOrHasHiddenAncestor)
+    }
+
+    func testNetworkOutputRouterAlphaKeyingStandbyClockTickingAndMultiHelperShutdown() async throws {
+        var senders: [FakeNetworkSender] = []
+        let clockBox = LockedDateBox(Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 9, minute: 15, second: 30))!)
+        let router = NetworkOutputRouter(senderFactory: { handler in
+            let sender = FakeNetworkSender(handler: handler)
+            senders.append(sender)
+            return sender
+        }, now: { clockBox.date })
+
+        let store = OutputConfigurationStore(defaults: defaults(), displays: ProjectionDisplayManager(displays: { [] }))
+        let ndiID = store.addNetwork(.ndi)
+        var ndi = store.destination(ndiID)!
+        ndi.enabled = true
+        XCTAssertNil(store.update(ndi))
+        let omtID = store.addNetwork(.omt)
+        var omt = store.destination(omtID)!
+        omt.enabled = true
+        omt.assignment = .omt(.init(settings: omt.network!.settings, profileID: NativeOutputProfile.confidenceID))
+        XCTAssertNil(store.update(omt))
+
+        XCTAssertTrue(router.start(store.destination(ndiID)!))
+        XCTAssertTrue(router.start(store.destination(omtID)!))
+        XCTAssertEqual(senders.count, 2)
+        senders[0].emitReady()
+        senders[1].emitReady()
+        await settle()
+
+        let liveContent = NetworkScriptureContent(primary: "For God so loved the world", reference: "John 3:16")
+        router.publish(.init(content: liveContent, blanked: false, revision: 1), destinations: store.destinations, profiles: store.profiles)
+        let ndiLive = try XCTUnwrap(senders[0].rendered.last)
+        XCTAssertTrue(ndiLive.transparent, "Transparent Alpha must key live scripture transparent even when Audience profile.transparent is false")
+        XCTAssertFalse(ndiLive.standbyClock)
+        XCTAssertNil(ndiLive.standbyClockText)
+
+        XCTAssertNil(store.editNetworkDestination(ndiID) {
+            $0.settings.keyMode = .chroma
+            $0.settings.chromaColor = OutputColor(red: 0, green: 0, blue: 1)
+        })
+        router.reconcile(store.destinations)
+        router.publish(.init(content: liveContent, blanked: false, revision: 2), destinations: store.destinations, profiles: store.profiles)
+        XCTAssertEqual(senders[0].rendered.last?.transparent, false, "Chroma Colour must fill with this destination's chroma colour")
+        XCTAssertEqual(senders[0].rendered.last?.profile.background, OutputColor(red: 0, green: 0, blue: 1))
+        XCTAssertEqual(store.profile(NativeOutputProfile.audienceID)?.background, .black, "Per-destination chroma colour must not mutate the shared Audience profile")
+
+        router.publish(.init(content: .empty, blanked: true, revision: 3), destinations: store.destinations, profiles: store.profiles)
+        let omtClock1 = try XCTUnwrap(senders[1].rendered.last)
+        XCTAssertTrue(omtClock1.standbyClock)
+        XCTAssertFalse(omtClock1.transparent, "Opaque Confidence standby clock must retain its profile background under Transparent Alpha")
+        XCTAssertEqual(omtClock1.standbyClockText, "09:15")
+
+        clockBox.date = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 9, minute: 16, second: 0))!
+        router.publish(.init(content: .empty, blanked: true, revision: 3), destinations: store.destinations, profiles: store.profiles)
+        XCTAssertEqual(senders[1].rendered.last?.standbyClockText, "09:16")
+
+        var transparentConfidence = store.profile(NativeOutputProfile.confidenceID)!
+        transparentConfidence.transparent = true
+        XCTAssertNil(store.updateProfile(transparentConfidence))
+        router.publish(.init(content: .empty, blanked: true, revision: 3), destinations: store.destinations, profiles: store.profiles)
+        XCTAssertEqual(senders[1].rendered.last?.transparent, true)
+
+        senders[0].stopDelayNanoseconds = 0
+        senders[1].stopDelayNanoseconds = 40_000_000
+        await router.shutdown()
+        XCTAssertTrue(senders[0].didFinishStopAndWait)
+        XCTAssertTrue(senders[1].didFinishStopAndWait, "shutdown() must wait for all active helpers, not just the first")
+    }
+
+    func testStoppingOrFailingLastNetworkOutputClearsLiveStateAndReleasesSingleSleepActivity() async throws {
+        var senders: [FakeNetworkSender] = []
+        let router = NetworkOutputRouter(senderFactory: { handler in
+            let sender = FakeNetworkSender(handler: handler)
+            senders.append(sender)
+            return sender
+        })
+        var begins = 0, ends = 0
+        let sleep = ProjectionSleepPrevention(beginActivity: { _, _ in begins += 1; return NSObject() }, endActivity: { _ in ends += 1 })
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }),
+                                            sleepPrevention: sleep, network: router)
+        defer { live.shutdown() }
+        var audience = live.outputs.destinations[0]; audience.enabled = false
+        XCTAssertNil(live.outputs.update(audience))
+        let ndiID = live.outputs.addNetwork(.ndi)
+        var ndi = live.outputs.destination(ndiID)!; ndi.enabled = true
+        XCTAssertNil(live.outputs.update(ndi))
+
+        live.publishRow(projection(), from: UUID())
+        XCTAssertTrue(live.windowOpened); XCTAssertEqual(begins, 1); XCTAssertEqual(ends, 0)
+        senders[0].emitReady(); await settle()
+        live.stopNetworkOutput(ndiID)
+        await settle()
+        XCTAssertFalse(live.windowOpened, "Stopping the final network output must clear live state")
+        XCTAssertNil(live.source); XCTAssertNil(live.projector.projection)
+        XCTAssertEqual(ends, 1)
+        senders[0].emitExited(); await settle()
+
+        live.publishRow(projection(), from: UUID())
+        XCTAssertTrue(live.windowOpened); XCTAssertEqual(begins, 2)
+        senders[1].emitFailed("NDI runtime missing")
+        senders[1].emitExited()
+        await settle()
+        XCTAssertFalse(live.windowOpened, "Failing the final network output must clear live state")
+        XCTAssertNil(live.source); XCTAssertNil(live.projector.projection)
+        XCTAssertEqual(live.message, "NDI runtime missing")
+        XCTAssertEqual(ends, 2)
+    }
+
+    func testDefaultOutputMenuSupportsNetworkAppearanceAndWorkspaceControlsTrackOpenNetworkOutputs() throws {
+        _ = NSApplication.shared
+        let network = RecordingNetworkDriver()
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }), network: network)
+        defer { live.shutdown() }
+        let omtID = live.outputs.addNetwork(.omt)
+        var omt = live.outputs.destination(omtID)!; omt.enabled = true
+        XCTAssertNil(live.outputs.update(omt))
+        live.outputs.setDefaultDestination(omtID)
+
+        let workspace = MainWorkspaceController(liveProjection: live); _ = workspace.view
+        defer { workspace.shutdown() }
+        workspace.rebuildOptionMenus()
+        let menu = try XCTUnwrap(workspace.outputOptions.menu)
+        XCTAssertEqual(menu.items.first { $0.title == "Projection monitor" }?.isEnabled, false)
+        XCTAssertEqual(menu.items.first { $0.title == "Verse size" }?.isEnabled, true)
+        XCTAssertEqual(menu.items.first { $0.title == "Text alignment" }?.isEnabled, true)
+        let left = try XCTUnwrap(menu.items.first { $0.title == "Text alignment" }?.submenu?.items.first { $0.title == "Left" })
+        NSApp.sendAction(left.action!, to: left.target, from: left)
+        let editedProfileID = try XCTUnwrap(live.outputs.destination(omtID)?.network?.profileID)
+        XCTAssertNotEqual(editedProfileID, NativeOutputProfile.audienceID)
+        XCTAssertEqual(live.outputs.profile(editedProfileID)?.alignment, .left)
+        XCTAssertEqual(live.outputs.profile(NativeOutputProfile.audienceID)?.alignment, .center)
+
+        XCTAssertNil(live.startNetworkOutput(omtID))
+        workspace.render()
+        XCTAssertTrue(workspace.stopButton.isEnabled, "Standalone started network outputs must enable Stop")
+        XCTAssertTrue(workspace.previewButton.isEnabled, "Standalone started network outputs must enable Preview")
+    }
+
+    func testNetworkOutputRouterRejectsStartWhileRetiringAndRecoversAfterExit() async throws {
+        var senders: [FakeNetworkSender] = []
+        let router = NetworkOutputRouter(senderFactory: { handler in
+            let sender = FakeNetworkSender(handler: handler)
+            senders.append(sender)
+            return sender
+        })
+        let store = OutputConfigurationStore(defaults: defaults(), displays: ProjectionDisplayManager(displays: { [] }))
+        let ndiID = store.addNetwork(.ndi)
+        var ndi = store.destination(ndiID)!; ndi.enabled = true
+        XCTAssertNil(store.update(ndi))
+
+        XCTAssertTrue(router.start(ndi))
+        XCTAssertEqual(senders.count, 1)
+        senders[0].emitReady(); await settle()
+
+        router.stop(ndiID)
+        XCTAssertEqual(router.state(ndiID), .stopping(nil))
+        XCTAssertFalse(router.start(ndi), "start() during retirement must fail instead of spawning a second helper")
+        XCTAssertEqual(senders.count, 1)
+
+        senders[0].emitExited(); await settle()
+        XCTAssertEqual(router.state(ndiID), .stopped)
+        XCTAssertTrue(router.start(ndi), "start() must succeed once the retiring generation has exited")
+        XCTAssertEqual(senders.count, 2)
+    }
+
+    func testNetworkChromaColourEditorIsPerDestinationAndLegacySettingsDecodeDefaultChroma() throws {
+        let legacyJSON = Data("""
+            {"sourceID":"11111111-1111-1111-1111-111111111111","sourceName":"Legacy","width":1920,"height":1080,"frameRateNumerator":30,"frameRateDenominator":1,"keyMode":"chroma"}
+            """.utf8)
+        let decoded = try JSONDecoder().decode(NetworkOutputSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.chromaColor, .chromaGreen)
+
+        _ = NSApplication.shared
+        let live = LiveProjectionController(defaults: defaults(), projectionDisplays: ProjectionDisplayManager(displays: { [] }))
+        defer { live.shutdown() }
+        let ndiID = live.outputs.addNetwork(.ndi)
+        let editor = NetworkOutputSettingsEditor(live: live, destinationID: ndiID); _ = editor.view
+        editor.chromaColour.color = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 0.5)
+        NSApp.sendAction(editor.chromaColour.action!, to: editor.chromaColour.target, from: editor.chromaColour)
+        XCTAssertEqual(live.outputs.destination(ndiID)?.network?.settings.chromaColor, OutputColor(red: 0, green: 0, blue: 1, alpha: 1))
+        XCTAssertEqual(live.outputs.profile(NativeOutputProfile.audienceID)?.background, .black, "Editing chroma colour must never mutate the shared profile")
+    }
+}
+
+private final class LockedDateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+    init(_ value: Date) { self.value = value }
+    var date: Date {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+private final class FakeNetworkSender: NetworkSenderDriving, @unchecked Sendable {
+    private let lock = NSLock()
+    private let handler: @Sendable (NetworkSenderEvent) -> Void
+    private var generation = UUID()
+    private(set) var rendered: [NetworkTextRenderRequest] = []
+    var stopDelayNanoseconds: UInt64 = 0
+    private(set) var didFinishStopAndWait = false
+
+    init(handler: @escaping @Sendable (NetworkSenderEvent) -> Void) { self.handler = handler }
+    func startSender(generation: UUID, configuration: NetworkHelperConfiguration) {
+        lock.withLock { self.generation = generation }
+    }
+    func selectContent(epoch: UInt64) {}
+    func render(_ request: NetworkTextRenderRequest) {
+        lock.withLock { rendered.append(request) }
+    }
+    func stop() {}
+    func stopAndWait() async {
+        let delay = lock.withLock { stopDelayNanoseconds }
+        if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+        lock.withLock { didFinishStopAndWait = true }
+    }
+    func emitReady() { handler(.ready(lock.withLock { generation })) }
+    func emitFailed(_ reason: String) { handler(.failed(lock.withLock { generation }, reason)) }
+    func emitExited() { handler(.exited(lock.withLock { generation })) }
+}
+
+@MainActor
+private final class RecordingNetworkDriver: NetworkOutputDriving {
+    var stateChanged: ((UUID, NetworkOutputState) -> Void)?
+    private(set) var started: [UUID] = []
+    var stopped: [UUID] = []
+    private(set) var published: [NetworkProjectionSnapshot] = []
+    private var states: [UUID: NetworkOutputState] = [:]
+    var activeIDs: Set<UUID> { Set(states.compactMap { $0.value.active ? $0.key : nil }) }
+    func state(_ id: UUID) -> NetworkOutputState { states[id] ?? .stopped }
+    func start(_ destination: OutputDestination) -> Bool {
+        started.append(destination.id)
+        states[destination.id] = .publishing
+        return true
+    }
+    func stop(_ id: UUID) {
+        stopped.append(id)
+        states[id] = .stopped
+    }
+    func reconcile(_ destinations: [OutputDestination]) {}
+    func publish(_ snapshot: NetworkProjectionSnapshot, destinations: [OutputDestination], profiles: [NativeOutputProfile]) {
+        published.append(snapshot)
+    }
+    func shutdown() async {
+        for id in Array(activeIDs) { stop(id) }
+    }
 }
 

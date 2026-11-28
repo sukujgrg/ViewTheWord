@@ -7,5 +7,11 @@
         <string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
         <string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
     </array>
+	<!-- The embedded helper is built unsandboxed, but as this app's child it
+	     inherits the app sandbox. NDI/OMT sources must listen, so allow server. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.network.server</key>
+	<true/>
 </dict>
 </plist>

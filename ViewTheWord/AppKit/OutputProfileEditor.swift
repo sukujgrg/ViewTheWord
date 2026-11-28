@@ -26,7 +26,7 @@ final class OutputProfileEditor: NSViewController, NSTextFieldDelegate {
         view = NSView()
         guard let profile = store.profile(profileID) else { return }
         nameField.stringValue = profile.name; nameField.delegate = self; nameField.setAccessibilityLabel("Profile name")
-        let explanation = NSTextField(wrappingLabelWithString: "Changes apply to every native output using this profile. Font sizes are maximums; scripture shrinks to fit. Bible translations come from the committed passage.")
+        let explanation = NSTextField(wrappingLabelWithString: "Changes apply to every output using this profile. Font sizes are maximums; scripture shrinks to fit. Bible translations come from the committed passage.")
         explanation.font = .systemFont(ofSize: 12); explanation.textColor = .secondaryLabelColor
         validationLabel.font = .systemFont(ofSize: 12); validationLabel.textColor = .systemOrange
         validationLabel.isHidden = true

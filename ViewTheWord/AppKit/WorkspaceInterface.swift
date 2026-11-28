@@ -273,14 +273,14 @@ extension MainWorkspaceController: NSToolbarDelegate {
     }
     func renderStatus() {
         let live = windowOpened && projector.projectionOwner != nil
-        if !live && !liveProjection.hasNativeWindows { preview.performClose(nil) }
+        if !live && !liveProjection.hasOpenOutputs { preview.performClose(nil) }
         statusLabel.stringValue = live ? "\(projector.isBlanked ? "Blanked" : "Live") · \(projector.projectorViewData.title)" : "Projection stopped"
         statusLabel.textColor = live && !projector.isBlanked ? .systemGreen : .secondaryLabelColor
         loadingLabel.stringValue = liveProjection.isProjecting ? "Projecting…" : navigation.isLoading ? "Loading…" : ""
         blankButton.title = projector.isBlanked ? "Unblank" : "Blank"
-        previewButton.isEnabled = live || liveProjection.hasNativeWindows
+        previewButton.isEnabled = live || liveProjection.hasOpenOutputs
         blankButton.isEnabled = live
-        stopButton.isEnabled = live || liveProjection.isProjecting || liveProjection.hasNativeWindows
+        stopButton.isEnabled = live || liveProjection.isProjecting || liveProjection.hasOpenOutputs
         screenLabel.stringValue = liveProjection.outputSummary
         screenLabel.toolTip = liveProjection.message
 

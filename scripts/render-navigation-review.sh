@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 mkdir -p build/review/navigation build/NavigationModuleCache
 xcrun swiftc -parse-as-library -D VTW_REVIEW -strict-concurrency=complete -module-cache-path build/NavigationModuleCache \
   ViewTheWord/AppConstants.swift ViewTheWord/RxVerse.swift ViewTheWord/Db.swift ViewTheWord/Core/*.swift \
+  ViewTheWord/Output/Native/*.swift ViewTheWord/Output/Network/*.swift ViewTheWord/Output/Network/Media/*.swift \
+  ViewTheWord/Output/Network/IPC/NetworkHelperProtocol.swift ViewTheWord/Output/Network/Transports/NDI/*.swift \
+  ViewTheWord/Output/Network/Transports/OMT/*.swift \
   ViewTheWord/NativeReferenceTable.swift ViewTheWord/NativeSearchField.swift ViewTheWord/AppKit/*.swift \
   ViewTheWord/HelpView.swift ViewTheWord/Extensions.swift ViewTheWord/ProjectorView.swift \
   scripts/render-navigation-review.swift scripts/benchmark-settings.swift -o build/review/navigation/check-navigation
