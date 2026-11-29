@@ -86,7 +86,7 @@ final class NetworkSubmissionWorker: @unchecked Sendable {
                     nextVideoOpportunityNanoseconds = recordingScheduler.now
                     recordingScheduler.install { [weak self] completed in
                         guard let self else { completed(); return }
-                        queue.async { [self] in tick(); completed() }
+                        queue.async { self.tick(); completed() }
                     }
                     recordingScheduler.schedule(at: recordingScheduler.now)
                     completion(initial, nil)

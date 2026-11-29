@@ -51,8 +51,8 @@ final class NetworkSubmissionControlledScheduler: @unchecked Sendable {
         }
     }
     func deliver(at value: UInt64, staleAfterStop: Bool = false) throws -> Delivery {
-        let callback = try lock.withLock {
-            guard value >= logicalNanoseconds, active || staleAfterStop, let callback else {
+        let handler = try lock.withLock {
+            guard value >= logicalNanoseconds, active || staleAfterStop, let callback = self.callback else {
                 throw NetworkSubmissionControlledFixture.Failure.invalid("Invalid controlled callback")
             }
             logicalNanoseconds = value
@@ -61,7 +61,7 @@ final class NetworkSubmissionControlledScheduler: @unchecked Sendable {
             return callback
         }
         let delivery = Delivery()
-        callback { delivery.finish() }
+        handler { delivery.finish() }
         return delivery
     }
     func deliverNext(lateness: UInt64 = 0) throws -> Delivery {
